@@ -24,8 +24,8 @@ Route::get('/download/apk', function () {
             'Content-Disposition' => 'attachment; filename="attendify-release.apk"',
         ]);
     }
-    // Direct binary download link from GitHub Release
-    return redirect('https://github.com/jover188/School-Event-Registration-and-QR-Based-Attendance/releases/download/v1.1.0/attendify-release.apk');
+    // Direct binary download link from Frontend GitHub Release
+    return redirect('https://github.com/jover188/frontend/releases/latest/download/attendify-release.apk');
 })->name('download.apk');
 
 /**
