@@ -9,6 +9,7 @@ use App\Models\EventApproval;
 use App\Models\User;
 use App\Services\EventNotificationService;
 use App\Services\NotificationService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -310,6 +311,8 @@ class EventController extends Controller
         $validated['target_audience_type'] = $validated['target_audience_type'] ?? 'all';
         $validated['send_announcement'] = $request->has('send_announcement') ? $request->boolean('send_announcement') : true;
         $validated['status'] = $request->boolean('save_as_draft') ? 'draft' : 'pending_approval';
+        $validated['registration_start'] = $this->normalizeRegistrationTimestamp($validated['registration_start']);
+        $validated['registration_end'] = $this->normalizeRegistrationTimestamp($validated['registration_end']);
 
         $event = Event::create($validated);
 
@@ -368,6 +371,13 @@ class EventController extends Controller
             'target_rules.*' => ['array'],
             'send_announcement' => ['sometimes', 'boolean'],
         ]);
+
+        if (isset($validated['registration_start'])) {
+            $validated['registration_start'] = $this->normalizeRegistrationTimestamp($validated['registration_start']);
+        }
+        if (isset($validated['registration_end'])) {
+            $validated['registration_end'] = $this->normalizeRegistrationTimestamp($validated['registration_end']);
+        }
 
         $event->update($validated);
 
@@ -581,5 +591,16 @@ class EventController extends Controller
             'success' => true,
             'message' => 'Cancellation request rejected. Event remains active.',
         ]);
+    }
+
+    /**
+     * Normalize registration timestamp into the application's configured timezone.
+     * Naive timestamps (without an explicit offset) are interpreted in app.timezone;
+     * offset-aware ISO-8601 timestamps are converted cleanly to app.timezone.
+     */
+    private function normalizeRegistrationTimestamp(string $value): Carbon
+    {
+        $tz = config('app.timezone', 'Asia/Manila');
+        return Carbon::parse($value, $tz)->setTimezone($tz);
     }
 }

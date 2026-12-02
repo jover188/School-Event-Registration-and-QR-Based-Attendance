@@ -87,11 +87,12 @@ class Event extends Model
             ->orderBy('waiting_list_position', 'asc');
     }
 
-    public function isRegistrationOpen(): bool
+    public function isRegistrationOpen(?Carbon $now = null): bool
     {
-        $now = now();
+        $now ??= Carbon::now(config('app.timezone'));
         return $this->status === 'published' &&
-               $now->between($this->registration_start, $this->registration_end);
+               !$this->isBeforeRegistrationStart($now) &&
+               !$this->isAfterRegistrationEnd($now);
     }
 
     public function isCapacityFull(): bool
@@ -243,6 +244,32 @@ class Event extends Model
         }
         $now ??= Carbon::now();
         return $now->greaterThanOrEqualTo($start) && $now->lessThan($end);
+    }
+
+    /**
+     * Check if registration has not opened yet (strictly before registration_start).
+     */
+    public function isBeforeRegistrationStart(?Carbon $now = null): bool
+    {
+        if (!$this->registration_start) {
+            return false;
+        }
+        $now ??= Carbon::now(config('app.timezone'));
+        $start = $this->registration_start->copy()->timezone(config('app.timezone'));
+        return $now->lt($start);
+    }
+
+    /**
+     * Check if registration has already closed (strictly after registration_end).
+     */
+    public function isAfterRegistrationEnd(?Carbon $now = null): bool
+    {
+        if (!$this->registration_end) {
+            return false;
+        }
+        $now ??= Carbon::now(config('app.timezone'));
+        $end = $this->registration_end->copy()->timezone(config('app.timezone'));
+        return $now->gt($end);
     }
 
     /**

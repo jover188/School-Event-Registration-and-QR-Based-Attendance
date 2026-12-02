@@ -49,16 +49,18 @@ class RegistrationController extends Controller
             ], 422);
         }
 
-        $now = now();
-        if ($now->lt($event->registration_start)) {
+        $tz = config('app.timezone');
+        $now = Carbon::now($tz);
+        if ($event->isBeforeRegistrationStart($now)) {
+            $opensAt = $event->registration_start->copy()->timezone($tz)->toDayDateTimeString();
             return response()->json([
                 'success' => false,
                 'error_code' => 'ERR_REGISTRATION_NOT_STARTED',
-                'message' => "Registration opens on {$event->registration_start->toDayDateTimeString()}.",
+                'message' => "Registration opens on {$opensAt}.",
             ], 422);
         }
 
-        if ($now->gt($event->registration_end)) {
+        if ($event->isAfterRegistrationEnd($now)) {
             return response()->json([
                 'success' => false,
                 'error_code' => 'ERR_REGISTRATION_DEADLINE_PASSED',
