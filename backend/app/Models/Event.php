@@ -40,7 +40,7 @@ class Event extends Model
     protected function casts(): array
     {
         return [
-            'event_date' => 'date',
+            'event_date' => 'date:Y-m-d',
             'registration_start' => 'datetime',
             'registration_end' => 'datetime',
             'walk_in_allowed' => 'boolean',
@@ -193,10 +193,11 @@ class Event extends Model
         if (!$this->event_date || !$this->start_time) {
             return null;
         }
+        $tz = config('app.timezone', 'Asia/Manila');
         $dateStr = $this->event_date instanceof Carbon
             ? $this->event_date->format('Y-m-d')
             : substr((string) $this->event_date, 0, 10);
-        return Carbon::parse("{$dateStr} {$this->start_time}");
+        return Carbon::parse("{$dateStr} {$this->start_time}", $tz);
     }
 
     /**
@@ -207,10 +208,11 @@ class Event extends Model
         if (!$this->event_date || !$this->end_time) {
             return null;
         }
+        $tz = config('app.timezone', 'Asia/Manila');
         $dateStr = $this->event_date instanceof Carbon
             ? $this->event_date->format('Y-m-d')
             : substr((string) $this->event_date, 0, 10);
-        return Carbon::parse("{$dateStr} {$this->end_time}");
+        return Carbon::parse("{$dateStr} {$this->end_time}", $tz);
     }
 
     /**
@@ -225,8 +227,9 @@ class Event extends Model
         if (!$end) {
             return false;
         }
-        $now ??= Carbon::now();
-        return $now->greaterThanOrEqualTo($end);
+        $tz = config('app.timezone', 'Asia/Manila');
+        $current = $now ? $now->copy()->timezone($tz) : Carbon::now($tz);
+        return $current->greaterThanOrEqualTo($end);
     }
 
     /**
@@ -242,8 +245,9 @@ class Event extends Model
         if (!$start || !$end) {
             return false;
         }
-        $now ??= Carbon::now();
-        return $now->greaterThanOrEqualTo($start) && $now->lessThan($end);
+        $tz = config('app.timezone', 'Asia/Manila');
+        $current = $now ? $now->copy()->timezone($tz) : Carbon::now($tz);
+        return $current->greaterThanOrEqualTo($start) && $current->lessThan($end);
     }
 
     /**
@@ -290,9 +294,10 @@ class Event extends Model
      */
     public static function syncExpiredEvents(?Carbon $now = null): int
     {
-        $now ??= Carbon::now();
-        $today = $now->toDateString();
-        $currentTime = $now->toTimeString();
+        $tz = config('app.timezone', 'Asia/Manila');
+        $current = $now ? $now->copy()->timezone($tz) : Carbon::now($tz);
+        $today = $current->toDateString();
+        $currentTime = $current->toTimeString();
 
         // Mark published/ongoing events that have reached or passed their end time as 'completed'
         return self::whereIn('status', ['published', 'ongoing'])

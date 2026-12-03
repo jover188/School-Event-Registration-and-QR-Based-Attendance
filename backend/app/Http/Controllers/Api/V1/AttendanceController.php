@@ -216,10 +216,12 @@ class AttendanceController extends Controller
             $attendanceStatus = 'walk_in';
         } else {
             // Student is registered: Evaluate late arrival grace period
-            $eventStart = Carbon::parse("{$event->event_date->format('Y-m-d')} {$event->start_time}");
+            $tz = config('app.timezone', 'Asia/Manila');
+            $eventStart = $event->startDateTime()
+                ?? Carbon::parse("{$event->event_date->format('Y-m-d')} {$event->start_time}", $tz);
             $graceLimit = $eventStart->copy()->addMinutes($event->late_grace_period_minutes);
 
-            if (now()->gt($graceLimit)) {
+            if (Carbon::now($tz)->gt($graceLimit)) {
                 $attendanceStatus = 'late';
             } else {
                 $attendanceStatus = 'present';

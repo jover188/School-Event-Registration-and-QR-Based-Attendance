@@ -315,4 +315,114 @@ class EventExpirationTest extends TestCase
 
         $this->assertEquals('completed', $event->fresh()->status);
     }
+
+    /**
+     * Test 7: Registration window and event attendance schedule are independent and timezone-safe.
+     */
+    public function test_registration_and_event_schedules_remain_independent_and_timezone_safe(): void
+    {
+        config(['app.timezone' => 'Asia/Manila']);
+        date_default_timezone_set('Asia/Manila');
+
+        $eventDate = '2026-12-04';
+        $event = Event::create([
+            'organizer_id' => $this->organizer->id,
+            'title' => 'Afternoon Tech Forum',
+            'description' => 'Registration 3:30-3:50 PM, Event 4:00-6:00 PM',
+            'venue' => 'Main Auditorium',
+            'event_date' => $eventDate,
+            'start_time' => '16:00:00',
+            'end_time' => '18:00:00',
+            'registration_start' => Carbon::create(2026, 12, 4, 15, 30, 0, 'Asia/Manila'),
+            'registration_end' => Carbon::create(2026, 12, 4, 15, 50, 0, 'Asia/Manila'),
+            'max_participants' => 100,
+            'walk_in_allowed' => false,
+            'status' => 'published',
+        ]);
+
+        $studentToken = $this->tokenFor($this->studentUser);
+        $orgToken = $this->tokenFor($this->organizer);
+
+        try {
+            // 1. At 3:40 PM Manila: registration is open, event has NOT started, event has NOT ended
+            Carbon::setTestNow(Carbon::create(2026, 12, 4, 15, 40, 0, 'Asia/Manila'));
+            $this->assertTrue($event->isRegistrationOpen());
+            $this->assertFalse($event->hasEnded());
+            $this->assertFalse($event->isCurrentlyOngoing());
+            $this->assertSame(0, Event::syncExpiredEvents());
+            $this->assertEquals('published', $event->fresh()->status);
+
+            // Student can register while event has not started
+            app('auth')->forgetGuards();
+            $this->withHeader('Authorization', "Bearer {$studentToken}")
+                ->postJson("/api/v1/events/{$event->id}/register")
+                ->assertStatus(201)
+                ->assertJsonPath('data.status', 'registered');
+
+            // API serialization must return exact Manila calendar date '2026-12-04', never UTC-shifted '2026-12-03T16:00:00Z'
+            app('auth')->forgetGuards();
+            $showRes = $this->withHeader('Authorization', "Bearer {$orgToken}")
+                ->getJson("/api/v1/events/{$event->id}")
+                ->assertStatus(200);
+            $this->assertSame('2026-12-04', $showRes->json('data.event_date'));
+
+            // 2. At 3:55 PM Manila: registration has closed (past 3:50 PM), event still not started -> NOT ended
+            Carbon::setTestNow(Carbon::create(2026, 12, 4, 15, 55, 0, 'Asia/Manila'));
+            $this->assertFalse($event->isRegistrationOpen());
+            $this->assertFalse($event->hasEnded());
+            $this->assertSame(0, Event::syncExpiredEvents());
+            $this->assertEquals('published', $event->fresh()->status);
+
+            // Equivalent UTC instant (07:55 UTC == 15:55 Asia/Manila) must also evaluate cleanly
+            $utcInstant = Carbon::create(2026, 12, 4, 7, 55, 0, 'UTC');
+            $this->assertFalse($event->hasEnded($utcInstant));
+            $this->assertSame(0, Event::syncExpiredEvents($utcInstant));
+
+            // 3. At 4:05 PM Manila: registration is closed, event is ongoing -> registered student CAN scan check-in
+            Carbon::setTestNow(Carbon::create(2026, 12, 4, 16, 5, 0, 'Asia/Manila'));
+            $this->assertFalse($event->hasEnded());
+            $this->assertTrue($event->isCurrentlyOngoing());
+
+            $this->withHeader('Authorization', "Bearer {$orgToken}")
+                ->postJson("/api/v1/events/{$event->id}/attendance/scan", [
+                    'qr_token' => $this->studentQr->qr_token,
+                    'mode' => 'check_in',
+                ])
+                ->assertStatus(200)
+                ->assertJsonPath('success', true)
+                ->assertJsonPath('data.status', 'present');
+
+            // Duplicate check-in remains rejected
+            $this->withHeader('Authorization', "Bearer {$orgToken}")
+                ->postJson("/api/v1/events/{$event->id}/attendance/scan", [
+                    'qr_token' => $this->studentQr->qr_token,
+                    'mode' => 'check_in',
+                ])
+                ->assertStatus(409)
+                ->assertJsonPath('error_code', 'ERR_DUPLICATE_CHECK_IN');
+
+            // Check-out during active event succeeds
+            $this->withHeader('Authorization', "Bearer {$orgToken}")
+                ->postJson("/api/v1/events/{$event->id}/attendance/scan", [
+                    'qr_token' => $this->studentQr->qr_token,
+                    'mode' => 'check_out',
+                ])
+                ->assertStatus(200)
+                ->assertJsonPath('success', true);
+
+            // 4. At 6:00 PM Manila (end_time reached): event ends and rejects scanning
+            Carbon::setTestNow(Carbon::create(2026, 12, 4, 18, 0, 0, 'Asia/Manila'));
+            $this->assertTrue($event->hasEnded());
+            $this->withHeader('Authorization', "Bearer {$orgToken}")
+                ->postJson("/api/v1/events/{$event->id}/attendance/scan", [
+                    'qr_token' => $this->studentQr->qr_token,
+                    'mode' => 'check_in',
+                ])
+                ->assertStatus(422)
+                ->assertJsonPath('error_code', 'ERR_EVENT_NOT_ACTIVE');
+            $this->assertEquals('completed', $event->fresh()->status);
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
 }
