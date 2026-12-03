@@ -165,7 +165,7 @@ All authoritative project documentation and `.agents/rules/` files are cross-lin
 - [`.agents/rules/data-backend-security.md`](./.agents/rules/data-backend-security.md) — 13 domain tables, 4 RBAC roles, Sanctum single-session guard, 64-char hex QR token with zero PII, and audit logging.
 - [`.agents/rules/flutter-development-standards.md`](./.agents/rules/flutter-development-standards.md) — `shadcn_ui` + **AetherUI** design tokens, `ApiClient`, `ApiConstants`, and responsive layout standards.
 - [`.agents/rules/ui-ux-rules.md`](./.agents/rules/ui-ux-rules.md) — 20 role-based screens, adaptive `AppShell` navigation, accessibility, and strict read-only `management` UX.
-- [`.agents/rules/dependencies-external-packages.md`](./.agents/rules/dependencies-external-packages.md) — Package compatibility and prohibition of in-app runtime AI/LLM SDKs.
+- [`.agents/rules/dependencies-external-packages.md`](./.agents/rules/dependencies-external-packages.md) — Package compatibility and native-HTTP read-only AI Assistant boundary (`v2.0`).
 - [`.agents/rules/phased-development-workflow.md`](./.agents/rules/phased-development-workflow.md) — Phased execution aligned with `Project_Plan.md` and `Project_Implementation_Plan.md`.
 - [`.agents/rules/testing-quality.md`](./.agents/rules/testing-quality.md) — SQLite `:memory:` test isolation (`php artisan test`) and Flutter static analysis/widget testing (`flutter analyze`, `flutter test`).
 - [`.agents/rules/communication-reporting.md`](./.agents/rules/communication-reporting.md) — Evidence-backed progress reporting and cross-document synchronization.

@@ -1141,12 +1141,12 @@ information.
 
 # 17. AI-Assisted Requirements
 
-> **Decision:** AI-assisted features have been **cancelled** for this
-> release and are deferred to a future version. This includes AI
-> chatbot/assistant, AI report summarization, and AI-generated event
-> descriptions. All attendance decisions, report generation, and data
-> processing shall be handled by backend business rules and database
-> records only.
+> **Decision (v2.0 Amendment):** **Attendify AI Assistant** is enabled as a
+> strictly read-only, Laravel-grounded Q&A assistant powered by Google Gemini
+> (`gemini-3.5-flash-lite` configurable via backend environment). All attendance
+> decisions, registration mutations, report exports, and student eligibility
+> calculations remain strictly deterministic inside Laravel; Gemini only formats
+> natural-language answers from pre-verified, PII-redacted server context.
 
 ------------------------------------------------------------------------
 
@@ -2078,9 +2078,12 @@ decided as follows:
 
 ## 33.7 AI Functionality
 
--   **Status:** Cancelled for initial release. No external AI APIs or
-    runtime AI services are integrated. Developers may use AI coding
-    assistants (Copilot/Cursor) during implementation.
+-   **Status:** Approved for `v2.0` as **Attendify AI Assistant** (read-only
+    event, eligibility, registration, and usage Q&A via server-side HTTP
+    integration with Google Gemini; zero student PII transmitted externally;
+    deterministic Laravel fallback on rate limit/timeout/failure).
+-   **Boundaries:** No external AI SDK dependencies, no autonomous database
+    writes, and no AI-generated attendance or approval decisions.
 
 ## 33.8 Mobile Platform & Role Permissions
 

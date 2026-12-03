@@ -12,5 +12,5 @@ Before installing any package:
 - Review its maintenance status and relevant security concerns.
 - Prefer existing or built-in solutions when suitable.
 - Avoid multiple libraries that solve the same problem.
-- Do not add external AI/LLM runtime SDKs (strictly out of scope per [`AGENTS.md`](../../AGENTS.md) and [`School_Event_Attendance_SRS_v1.0.md`](../../School_Event_Attendance_SRS_v1.0.md)).
+- Do not add external AI/LLM runtime SDKs (use built-in HTTP clients cleanly per [`AGENTS.md`](../../AGENTS.md) and [`School_Event_Attendance_SRS_v1.0.md`](../../School_Event_Attendance_SRS_v1.0.md)).
 - Do not upgrade unrelated dependencies without justification.

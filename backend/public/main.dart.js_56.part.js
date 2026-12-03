@@ -1,11 +1,11 @@
 ((a,b)=>{a[b]=a[b]||{}})(self,"$__dart_deferred_initializers__")
 $__dart_deferred_initializers__.current=function(a,b,c,$){var B,A={
-boR(d,e,f){var y=null,x=new B.ag(),w=new B.ag()
-w=new A.a3M(x,w)
+bpA(d,e,f){var y=null,x=new B.ah(),w=new B.ah()
+w=new A.a3R(x,w)
 w.b6(d,y,e,y)
-x.r=A.bLi(w)
+x.r=A.bM1(w)
 return w},
-bJZ(d,e){var y
+bKI(d,e){var y
 A:{if("timePicker.hours"===e){y="Klukkustundir"
 break A}if("timePicker.minutes"===e){y="M\xedn\xfatur"
 break A}if("timePicker.seconds"===e){y="Sek\xfandur"
@@ -19,27 +19,27 @@ break A}if("input.selectAll"===e){y="Velja allt"
 break A}if("keyboardToolbar.done"===e){y="Loki\xf0"
 break A}y=null
 break A}return y},
-bLi(d){return new A.bbl(d)},
-a3M:function a3M(d,e){var _=this
+bM1(d){return new A.bc0(d)},
+a3R:function a3R(d,e){var _=this
 _.r=d
 _.z=_.w=$
 _.a=e
 _.e=_.b=$},
-bbl:function bbl(d){this.a=d},
-ag8:function ag8(){}}
+bc0:function bc0(d){this.a=d},
+agf:function agf(){}}
 B=c[0]
 A=a.updateHolder(c[36],A)
-A.a3M.prototype={
+A.a3R.prototype={
 h(d,e){var y=this.r.b5(e)
 return y==null?this.b9(0,e):y}}
-A.ag8.prototype={}
+A.agf.prototype={}
 var z=a.updateTypes([])
-A.bbl.prototype={
-$1(d){return A.bJZ(this.a,d)},
+A.bc0.prototype={
+$1(d){return A.bKI(this.a,d)},
 $S:2};(function inheritance(){var y=a.mixin,x=a.inherit
-x(A.ag8,B.ac)
-x(A.a3M,A.ag8)
-x(A.bbl,B.bp)
-y(A.ag8,B.bw)})()
-B.bG(b.typeUniverse,JSON.parse('{"a3M":{"ac":[]}}'))};
-(a=>{a["1ickc8oPFt49oe28F29MWifvYuM="]=a.current})($__dart_deferred_initializers__);
+x(A.agf,B.ac)
+x(A.a3R,A.agf)
+x(A.bc0,B.bq)
+y(A.agf,B.by)})()
+B.bG(b.typeUniverse,JSON.parse('{"a3R":{"ac":[]}}'))};
+(a=>{a["IvAnHQYRL9+/E3xzmFyvvx/yjMg="]=a.current})($__dart_deferred_initializers__);

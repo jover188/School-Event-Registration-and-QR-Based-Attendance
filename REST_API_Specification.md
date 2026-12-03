@@ -867,3 +867,71 @@ Every JSON response conforms to a consistent structure.
 ```
 - **Response `200 OK`:** Returns `sent_count` of delivered notifications.
 
+---
+
+## 11. Attendify AI Assistant Endpoints (v2.0 Read-Only Q&A)
+
+### 11.1 Get Role-Tailored Starter Suggestions
+- **Method & Route:** `GET /assistant/suggestions`
+- **Access:** Authenticated active user (`auth:sanctum`, `single.session`)
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "message": "Assistant suggestions retrieved.",
+  "data": {
+    "role": "student",
+    "suggestions": [
+      "Which events can I join?",
+      "What events are upcoming this week?",
+      "What are my registered events?",
+      "How do I register for an event?",
+      "How does my permanent QR code work?"
+    ]
+  }
+}
+```
+
+### 11.2 Ask Attendify AI Assistant
+- **Method & Route:** `POST /assistant/ask` (`throttle:assistant`, 10 requests/min per user)
+- **Access:** Authenticated active user (`auth:sanctum`, `single.session`)
+- **Description:** Strictly read-only, Laravel-grounded assistant backed by Google Gemini (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`) with automatic deterministic PHP fallback on `429`, `503`, timeout, or upstream errors. Transmits zero student PII and never mutates database rows.
+- **Request Body:**
+```json
+{
+  "question": "Am I eligible for this event?",
+  "event_id": 14,
+  "history": [
+    { "role": "user", "content": "Which events can I join?" },
+    { "role": "assistant", "content": "You can join Tech Summit 2026." }
+  ]
+}
+```
+- **Response `200 OK`:**
+```json
+{
+  "success": true,
+  "message": "Assistant response generated.",
+  "data": {
+    "answer": "Yes — you are eligible for Tech Summit 2026...",
+    "source": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "role": "student",
+    "focused_event_id": 14,
+    "referenced_events": [
+      {
+        "id": 14,
+        "title": "Tech Summit 2026",
+        "event_date": "2026-12-12",
+        "venue": "Main Auditorium",
+        "status": "published"
+      }
+    ],
+    "suggestions": [
+      "Which events can I join?",
+      "What events are upcoming this week?"
+    ]
+  }
+}
+```
+

@@ -68,8 +68,9 @@ Whenever an API route, request/response field, status enum, or database column c
    - Critical notifications (`event_cancellation`, `attendance_recorded`) are mandatory and cannot be disabled in `notification_preferences`.
    - Notification history is retained for 30 days and purged via the `notifications:purge` scheduled task (`created_at < now()->subDays(30)`).
 
-9. **No In-App AI Runtime Features:**
-   - Per SRS Section 17 & 33.7, runtime AI features (chatbots, AI report summaries) are out of scope for v1.x. Do not add external LLM SDKs or runtime AI endpoints to `backend/` or `mobile/`.
+9. **Read-Only In-App AI Assistant Scope (`v2.0`):**
+   - Per updated SRS Section 17 & 33.7, **Attendify AI Assistant** is permitted only as a strictly database read-only, Laravel-grounded Q&A assistant (`GET /api/v1/assistant/suggestions`, `POST /api/v1/assistant/ask`) using native HTTP requests to Google Gemini (`GEMINI_API_KEY` stored only on the server).
+   - Never add external AI/LLM SDKs to `backend/` or `frontend/`, never transmit student PII externally, never mutate database state inside assistant requests, and never allow Gemini to bypass Laravel eligibility/registration/attendance authority.
 
 ---
 

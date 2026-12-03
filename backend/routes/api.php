@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\V1\AdminController;
+use App\Http\Controllers\Api\V1\AiAssistantController;
 use App\Http\Controllers\Api\V1\AttendanceController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\DashboardController;
@@ -58,6 +59,10 @@ Route::prefix('v1')->group(function () {
         Route::get('/events', [EventController::class, 'index']);
         Route::get('/events/audience-options', [EventController::class, 'audienceOptions']);
         Route::get('/events/{id}', [EventController::class, 'show']);
+
+        // Read-Only AI Assistant (Available to all authenticated roles)
+        Route::get('/assistant/suggestions', [AiAssistantController::class, 'suggestions']);
+        Route::post('/assistant/ask', [AiAssistantController::class, 'ask'])->middleware('throttle:assistant');
 
         // ====================================================================
         // Role: Student Only
