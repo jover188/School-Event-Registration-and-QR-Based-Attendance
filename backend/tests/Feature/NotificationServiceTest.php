@@ -804,4 +804,106 @@ class NotificationServiceTest extends TestCase
         $this->assertDatabaseHas('device_tokens', ['fcm_token' => 'fcm_v1_active_device_token_abc']);
         $this->assertDatabaseMissing('device_tokens', ['fcm_token' => 'fcm_v1_stale_device_token_xyz']);
     }
+
+    public function test_notification_badge_counts_match_list_and_isolate_accounts_across_all_roles(): void
+    {
+        $roleLogins = [
+            'administrator' => ['email' => 'admin@school.edu', 'password' => 'Admin@12345'],
+            'organizer' => ['email' => 'organizer@school.edu', 'password' => 'Organizer@12345'],
+            'student' => ['email' => 'student@school.edu', 'password' => 'Student@12345'],
+            'management' => ['email' => 'management@school.edu', 'password' => 'Management@12345'],
+        ];
+
+        $users = [];
+        $tokens = [];
+        foreach ($roleLogins as $role => $creds) {
+            $users[$role] = User::where('email', $creds['email'])->firstOrFail();
+            Notification::where('user_id', $users[$role]->id)->delete();
+
+            $login = $this->postJson('/api/v1/auth/login', [
+                'login' => $creds['email'],
+                'password' => $creds['password'],
+            ])->assertStatus(200);
+            $tokens[$role] = $login->json('data.token');
+        }
+
+        // 1. All 4 roles with zero notifications must report unread_count = 0 and empty list
+        foreach ($tokens as $role => $token) {
+            $inbox = $this->requestAs($token, 'GET', '/api/v1/notifications')
+                ->assertStatus(200)
+                ->assertJson([
+                    'success' => true,
+                    'unread_count' => 0,
+                    'latest_id' => 0,
+                ]);
+            $this->assertSame([], $inbox->json('data'));
+
+            $this->requestAs($token, 'GET', '/api/v1/notifications/unread-count')
+                ->assertStatus(200)
+                ->assertJson([
+                    'success' => true,
+                    'unread_count' => 0,
+                    'latest_id' => 0,
+                ]);
+        }
+
+        $studentDashEmpty = $this->requestAs($tokens['student'], 'GET', '/api/v1/dashboard/student')
+            ->assertStatus(200);
+        $this->assertSame(0, $studentDashEmpty->json('data.stats.unread_notifications'));
+
+        // 2. Create 2 unread notifications for student ONLY; other roles stay at 0
+        $n1 = NotificationService::send($users['student']->id, 'First Alert', 'Msg 1', 'admin_announcement');
+        $n2 = NotificationService::send($users['student']->id, 'Second Alert', 'Msg 2', 'admin_announcement');
+        $this->assertNotNull($n1);
+        $this->assertNotNull($n2);
+
+        $studentInbox = $this->requestAs($tokens['student'], 'GET', '/api/v1/notifications')
+            ->assertStatus(200)
+            ->assertJson([
+                'success' => true,
+                'unread_count' => 2,
+                'latest_id' => $n2->id,
+            ]);
+        $this->assertCount(2, $studentInbox->json('data'));
+
+        $studentDashTwo = $this->requestAs($tokens['student'], 'GET', '/api/v1/dashboard/student')
+            ->assertStatus(200);
+        $this->assertSame(2, $studentDashTwo->json('data.stats.unread_notifications'));
+
+        foreach (['administrator', 'organizer', 'management'] as $otherRole) {
+            $otherInbox = $this->requestAs($tokens[$otherRole], 'GET', '/api/v1/notifications')
+                ->assertStatus(200)
+                ->assertJson([
+                    'success' => true,
+                    'unread_count' => 0,
+                ]);
+            $this->assertSame([], $otherInbox->json('data'));
+        }
+
+        // Cross-account mark-as-read isolation must fail (404) and not affect student count
+        $this->requestAs($tokens['organizer'], 'PATCH', "/api/v1/notifications/{$n1->id}/read")
+            ->assertStatus(404);
+
+        // 3. Marking single notification read returns updated unread_count = 1
+        $this->requestAs($tokens['student'], 'PATCH', "/api/v1/notifications/{$n1->id}/read")
+            ->assertStatus(200)
+            ->assertJson([
+                'success' => true,
+                'unread_count' => 1,
+                'latest_id' => $n2->id,
+            ]);
+
+        // 4. Mark all read returns unread_count = 0 and syncs dashboard
+        $this->requestAs($tokens['student'], 'POST', '/api/v1/notifications/mark-all-read')
+            ->assertStatus(200)
+            ->assertJson([
+                'success' => true,
+                'unread_count' => 0,
+                'latest_id' => $n2->id,
+            ]);
+
+        $studentDashRead = $this->requestAs($tokens['student'], 'GET', '/api/v1/dashboard/student')
+            ->assertStatus(200);
+        $this->assertSame(0, $studentDashRead->json('data.stats.unread_notifications'));
+    }
 }

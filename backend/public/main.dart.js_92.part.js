@@ -1,6 +1,6 @@
 ((a,b)=>{a[b]=a[b]||{}})(self,"$__dart_deferred_initializers__")
 $__dart_deferred_initializers__.current=function(a,b,c,$){var B,A={
-bq5(d,e,f){var y=null,x=new B.ah(),w=new B.ah()
+bq4(d,e,f){var y=null,x=new B.ah(),w=new B.ah()
 w=new A.a4l(x,w)
 w.b6(d,y,e,y)
 x.r=A.bLx(w)
@@ -19,13 +19,13 @@ break A}if("input.selectAll"===e){y="Izberi vse"
 break A}if("keyboardToolbar.done"===e){y="Kon\u010dano"
 break A}y=null
 break A}return y},
-bLx(d){return new A.bbu(d)},
+bLx(d){return new A.bbt(d)},
 a4l:function a4l(d,e){var _=this
 _.r=d
 _.z=_.w=$
 _.a=e
 _.e=_.b=$},
-bbu:function bbu(d){this.a=d},
+bbt:function bbt(d){this.a=d},
 agK:function agK(){}}
 B=c[0]
 A=a.updateHolder(c[67],A)
@@ -34,12 +34,12 @@ h(d,e){var y=this.r.b5(e)
 return y==null?this.b9(0,e):y}}
 A.agK.prototype={}
 var z=a.updateTypes([])
-A.bbu.prototype={
+A.bbt.prototype={
 $1(d){return A.bKd(this.a,d)},
 $S:2};(function inheritance(){var y=a.mixin,x=a.inherit
 x(A.agK,B.ac)
 x(A.a4l,A.agK)
-x(A.bbu,B.bq)
+x(A.bbt,B.bq)
 y(A.agK,B.by)})()
 B.bG(b.typeUniverse,JSON.parse('{"a4l":{"ac":[]}}'))};
-(a=>{a["aOq1vM+Tv7WkCAnQZsqY40DhS4o="]=a.current})($__dart_deferred_initializers__);
+(a=>{a["2yKDgQUUYFOx5wrnIEuPCFtnb30="]=a.current})($__dart_deferred_initializers__);

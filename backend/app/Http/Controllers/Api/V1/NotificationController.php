@@ -29,7 +29,8 @@ class NotificationController extends Controller
             $query->where('is_read', false);
         }
 
-        $notifications = $query->paginate($request->query('per_page', 20));
+        $perPage = min(max((int) $request->query('per_page', 20), 1), 100);
+        $notifications = $query->paginate($perPage);
 
         $unreadCount = Notification::where('user_id', $user->id)
             ->where('is_read', false)
@@ -77,14 +78,27 @@ class NotificationController extends Controller
      */
     public function markAsRead(int $id, Request $request): JsonResponse
     {
-        $notification = Notification::where('user_id', $request->user()->id)
+        $user = $request->user();
+
+        $notification = Notification::where('user_id', $user->id)
             ->findOrFail($id);
 
-        $notification->update(['is_read' => true]);
+        if (!$notification->is_read) {
+            $notification->update(['is_read' => true]);
+        }
+
+        $unreadCount = Notification::where('user_id', $user->id)
+            ->where('is_read', false)
+            ->count();
+
+        $latestId = Notification::where('user_id', $user->id)
+            ->max('id') ?? 0;
 
         return response()->json([
             'success' => true,
             'message' => 'Notification marked as read.',
+            'unread_count' => $unreadCount,
+            'latest_id' => $latestId,
         ]);
     }
 
@@ -93,13 +107,20 @@ class NotificationController extends Controller
      */
     public function markAllAsRead(Request $request): JsonResponse
     {
-        Notification::where('user_id', $request->user()->id)
+        $user = $request->user();
+
+        Notification::where('user_id', $user->id)
             ->where('is_read', false)
             ->update(['is_read' => true]);
+
+        $latestId = Notification::where('user_id', $user->id)
+            ->max('id') ?? 0;
 
         return response()->json([
             'success' => true,
             'message' => 'All notifications marked as read.',
+            'unread_count' => 0,
+            'latest_id' => $latestId,
         ]);
     }
 
