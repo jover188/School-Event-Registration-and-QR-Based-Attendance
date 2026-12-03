@@ -1773,4 +1773,6 @@ paths:
           description: Validation error
         '429':
           description: Assistant rate limit exceeded
+        '503':
+          description: Assistant disabled or unconfigured (ERR_AI_DISABLED)
 

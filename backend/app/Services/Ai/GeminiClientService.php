@@ -144,7 +144,7 @@ class GeminiClientService
     private function sanitizeHistory(array $history): array
     {
         $sanitized = [];
-        foreach (array_slice($history, -6) as $entry) {
+        foreach (array_slice($history, -10) as $entry) {
             if (!is_array($entry)) {
                 continue;
             }
@@ -155,7 +155,7 @@ class GeminiClientService
             }
             $sanitized[] = [
                 'role' => $role === 'model' ? 'assistant' : $role,
-                'content' => mb_substr($content, 0, 500),
+                'content' => mb_substr($content, 0, 1000, 'UTF-8'),
             ];
         }
 

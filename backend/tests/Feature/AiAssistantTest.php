@@ -544,7 +544,66 @@ class AiAssistantTest extends TestCase
             ->assertStatus(422)
             ->assertJsonPath('error_code', 'ERR_VALIDATION_FAILED');
 
+        // >10 history items returns friendly validation error
+        $tooManyHistory = [];
+        for ($i = 1; $i <= 11; $i++) {
+            $tooManyHistory[] = [
+                'role' => $i % 2 === 1 ? 'user' : 'assistant',
+                'content' => "Turn {$i}",
+            ];
+        }
+        $this->actAsUser($studentUser, 'post', '/api/v1/assistant/ask', [
+            'question' => 'Valid question',
+            'history' => $tooManyHistory,
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('error_code', 'ERR_VALIDATION_FAILED')
+            ->assertJsonPath('message', 'Only the 10 most recent conversation messages can be included.');
+
+        // >1000 chars in history item returns friendly validation error
+        $this->actAsUser($studentUser, 'post', '/api/v1/assistant/ask', [
+            'question' => 'Valid question',
+            'history' => [
+                ['role' => 'user', 'content' => 'First question'],
+                ['role' => 'assistant', 'content' => str_repeat('x', 1001)],
+            ],
+        ])
+            ->assertStatus(422)
+            ->assertJsonPath('error_code', 'ERR_VALIDATION_FAILED')
+            ->assertJsonPath('message', 'Each conversation history message must be 1000 characters or fewer.');
+
         Http::assertNothingSent();
+    }
+
+    public function test_valid_10_turn_history_with_1000_char_message_preserves_chronological_order_to_gemini(): void
+    {
+        $studentUser = $this->userByRole('student');
+        $this->fakeGeminiSuccess('Follow-up response.');
+
+        $history = [];
+        for ($i = 1; $i <= 10; $i++) {
+            $history[] = [
+                'role' => $i % 2 === 1 ? 'user' : 'assistant',
+                'content' => $i === 2 ? str_repeat('y', 1000) : "Message {$i}",
+            ];
+        }
+
+        $this->actAsUser($studentUser, 'post', '/api/v1/assistant/ask', [
+            'question' => 'Latest question',
+            'history' => $history,
+        ])->assertStatus(200);
+
+        Http::assertSent(function (HttpClientRequest $request) {
+            $text = $request->data()['contents'][0]['parts'][0]['text'] ?? '';
+            preg_match('/<UNTRUSTED_CLIENT_HISTORY>\s*(.*?)\s*<\/UNTRUSTED_CLIENT_HISTORY>/s', $text, $matches);
+            $decoded = json_decode($matches[1] ?? '[]', true);
+
+            return is_array($decoded)
+                && count($decoded) === 10
+                && ($decoded[0]['content'] ?? null) === 'Message 1'
+                && mb_strlen((string) ($decoded[1]['content'] ?? ''), 'UTF-8') === 1000
+                && ($decoded[9]['content'] ?? null) === 'Message 10';
+        });
     }
 
     public function test_zero_pii_and_no_api_key_in_url_for_outbound_gemini_request(): void

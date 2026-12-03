@@ -58,6 +58,14 @@ class AiAssistantController extends Controller
             'history' => ['nullable', 'array', 'max:10'],
             'history.*.role' => ['required_with:history.*', 'string', 'in:user,assistant,model'],
             'history.*.content' => ['required_with:history.*', 'string', 'max:1000'],
+        ], [
+            'question.required' => 'Please enter a question for the assistant.',
+            'question.max' => 'Please keep your question within 500 characters.',
+            'history.array' => 'Conversation history must be formatted as a list of messages.',
+            'history.max' => 'Only the 10 most recent conversation messages can be included.',
+            'history.*.role.in' => 'Each conversation history entry must use a valid role.',
+            'history.*.content.required_with' => 'Each conversation history message must include text content.',
+            'history.*.content.max' => 'Each conversation history message must be 1000 characters or fewer.',
         ]);
 
         $user = $request->user();

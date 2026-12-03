@@ -880,6 +880,7 @@ Every JSON response conforms to a consistent structure.
   "success": true,
   "message": "Assistant suggestions retrieved.",
   "data": {
+    "enabled": true,
     "role": "student",
     "suggestions": [
       "Which events can I join?",
@@ -891,11 +892,16 @@ Every JSON response conforms to a consistent structure.
   }
 }
 ```
+*(When `AI_ASSISTANT_ENABLED=false` or `GEMINI_API_KEY` is missing, returns `enabled: false` and `suggestions: []`.)*
 
 ### 11.2 Ask Attendify AI Assistant
 - **Method & Route:** `POST /assistant/ask` (`throttle:assistant`, 10 requests/min per user)
 - **Access:** Authenticated active user (`auth:sanctum`, `single.session`)
-- **Description:** Strictly read-only, Laravel-grounded assistant backed by Google Gemini (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`) with automatic deterministic PHP fallback on `429`, `503`, timeout, or upstream errors. Transmits zero student PII and never mutates database rows.
+- **Description:** Strictly read-only, Laravel-grounded assistant backed by Google Gemini (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`) with automatic deterministic PHP fallback on `429`, `503`, timeout, or upstream errors. Returns `503 ERR_AI_DISABLED` when disabled or unconfigured. Transmits zero student PII and never mutates database rows.
+- **Validation Limits:**
+  - `question`: required string, 1–500 characters
+  - `event_id`: optional integer (`>= 1`)
+  - `history`: optional chronological array of at most **10** recent turns (`role` in `user,assistant,model`; `content` required string, **max 1,000 characters** per message)
 - **Request Body:**
 ```json
 {
