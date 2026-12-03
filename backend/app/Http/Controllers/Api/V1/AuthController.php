@@ -8,6 +8,7 @@ use App\Models\NotificationPreference;
 use App\Models\Student;
 use App\Models\StudentQR;
 use App\Models\User;
+use App\Services\EmailDeliveryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -307,7 +308,7 @@ class AuthController extends Controller
     /**
      * Resend Email Verification Code
      */
-    public function resendVerification(Request $request): JsonResponse
+    public function resendVerification(Request $request, EmailDeliveryService $emailDelivery): JsonResponse
     {
         $validated = $request->validate([
             'email' => ['required', 'email'],
@@ -343,21 +344,24 @@ class AuthController extends Controller
             ]);
         }
 
-        $code = sprintf('%06d', random_int(100000, 999999));
-
-        Cache::put("email_verify_{$user->id}", hash('sha256', $code), now()->addMinutes(15));
-        Cache::put("email_verify_email_{$user->email}", [
-            'code_hash' => hash('sha256', $code),
-            'user_id' => $user->id,
-        ], now()->addMinutes(15));
+        $delivery = $emailDelivery->issueAndSendConfirmation($user);
 
         ActivityLog::log('verification_code_sent', 'auth', $user->id, [
             'email' => $user->email,
+            'confirmation_email_sent' => $delivery['sent'],
         ], $user->id);
+
+        if (! $delivery['sent']) {
+            return response()->json([
+                'success' => false,
+                'error_code' => 'ERR_EMAIL_DELIVERY_FAILED',
+                'message' => 'Unable to send confirmation email right now. Please verify email server configuration.',
+            ], 502);
+        }
 
         return response()->json([
             'success' => true,
-            'message' => 'Verification code sent to your email.',
+            'message' => 'Confirmation email sent to your inbox.',
         ]);
     }
 

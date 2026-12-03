@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\EmailConfirmationController;
 use Illuminate\Support\Facades\Route;
 
 /**
@@ -27,6 +28,11 @@ Route::get('/download/apk', function () {
     // Direct binary download link from Frontend GitHub Release
     return redirect('https://github.com/jover188/frontend/releases/latest/download/attendify-release.apk');
 })->name('download.apk');
+
+/**
+ * 1-Click Staff Email Confirmation Endpoint
+ */
+Route::get('/verify-email', EmailConfirmationController::class)->name('verify.email.link');
 
 /**
  * Attendify Web Application Portal (Flutter Web Client)

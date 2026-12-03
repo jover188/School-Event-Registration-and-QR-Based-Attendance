@@ -7,6 +7,7 @@ use App\Models\ActivityLog;
 use App\Models\NotificationPreference;
 use App\Models\Student;
 use App\Models\User;
+use App\Services\EmailDeliveryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -61,7 +62,7 @@ class AdminController extends Controller
     /**
      * Create Organizer or School Management User Account
      */
-    public function createUser(Request $request): JsonResponse
+    public function createUser(Request $request, EmailDeliveryService $emailDelivery): JsonResponse
     {
         $validated = $request->validate([
             'email' => ['required', 'string', 'email', 'max:191', 'unique:users,email'],
@@ -69,24 +70,40 @@ class AdminController extends Controller
             'role_id' => ['required', 'integer', 'in:1,2,4'], // Admin, Organizer, Management
         ]);
 
+        $requiresConfirmation = in_array((int) $validated['role_id'], [2, 4], true);
+
         $user = User::create([
             'role_id' => $validated['role_id'],
             'email' => $validated['email'],
             'password' => Hash::make($validated['password']),
-            'status' => 'active',
-            'email_verified_at' => now(),
+            'status' => $requiresConfirmation ? 'pending' : 'active',
+            'email_verified_at' => $requiresConfirmation ? null : now(),
         ]);
 
         NotificationPreference::create(['user_id' => $user->id]);
 
+        $emailSent = false;
+        if ($requiresConfirmation) {
+            $delivery = $emailDelivery->issueAndSendConfirmation($user, $validated['password']);
+            $emailSent = $delivery['sent'];
+        }
+
         ActivityLog::log('user_created_by_admin', 'admin', $user->id, [
             'email' => $user->email,
             'role_id' => $user->role_id,
+            'status' => $user->status,
+            'confirmation_email_sent' => $emailSent,
         ]);
+
+        $message = $requiresConfirmation
+            ? ($emailSent
+                ? "Staff account created. A 1-click confirmation email was sent to {$user->email}."
+                : 'Staff account created as pending confirmation, but email delivery failed. Check mail configuration and resend confirmation.')
+            : 'User account created successfully.';
 
         return response()->json([
             'success' => true,
-            'message' => 'User account created successfully.',
+            'message' => $message,
             'data' => $user->load('role'),
         ], 201);
     }
