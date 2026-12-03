@@ -356,7 +356,8 @@ class AttendanceController extends Controller
     public function mark(int $eventId, Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'student_id' => ['required', 'integer', 'exists:students,id'],
+            'student_id' => ['required_without:student_id_number', 'nullable', 'integer'],
+            'student_id_number' => ['required_without:student_id', 'nullable', 'string', 'max:30'],
             'status' => ['required', 'in:present,absent,late,excused,walk_in'],
             'reason' => ['required', 'string', 'min:5', 'max:500'],
         ]);
@@ -380,7 +381,32 @@ class AttendanceController extends Controller
             ], 422);
         }
 
-        $student = Student::with('user')->findOrFail($validated['student_id']);
+        // Resolve by internal student PK first, or by institutional student_id_number
+        // (supports callers passing either students.id or students.student_id_number).
+        $student = null;
+        if (!empty($validated['student_id_number'])) {
+            $student = Student::with('user')
+                ->where('student_id_number', trim((string) $validated['student_id_number']))
+                ->first();
+        } elseif (isset($validated['student_id'])) {
+            $student = Student::with('user')->find((int) $validated['student_id']);
+            if (!$student) {
+                $student = Student::with('user')
+                    ->where('student_id_number', (string) $validated['student_id'])
+                    ->first();
+            }
+        }
+
+        if (!$student) {
+            return response()->json([
+                'success' => false,
+                'error_code' => 'ERR_VALIDATION_FAILED',
+                'message' => 'The selected student id is invalid.',
+                'errors' => [
+                    'student_id' => ['The selected student id is invalid.'],
+                ],
+            ], 422);
+        }
 
         if (!$event->isStudentEligible($student)) {
             return response()->json([
@@ -390,7 +416,7 @@ class AttendanceController extends Controller
             ], 403);
         }
 
-        $attendance = DB::transaction(function () use ($event, $student, $validated, $user) {
+        $markResult = DB::transaction(function () use ($event, $student, $validated, $user) {
             Event::where('id', $event->id)->lockForUpdate()->first();
 
             $reg = EventRegistration::where('event_id', $event->id)
@@ -398,13 +424,36 @@ class AttendanceController extends Controller
                 ->lockForUpdate()
                 ->first();
 
-            if (!$reg) {
-                $reg = EventRegistration::create([
-                    'event_id' => $event->id,
-                    'student_id' => $student->id,
-                    'status' => $validated['status'] === 'walk_in' ? 'walk_in' : 'registered',
-                    'registered_at' => now(),
-                ]);
+            $isActivelyRegistered = $reg && in_array($reg->status, ['registered', 'walk_in'], true);
+
+            if (!$isActivelyRegistered) {
+                if (!$event->walk_in_allowed) {
+                    return ['error' => 'ERR_WALK_IN_NOT_ALLOWED'];
+                }
+
+                if ($validated['status'] !== 'walk_in') {
+                    return ['error' => 'ERR_NOT_REGISTERED'];
+                }
+
+                $wasWaiting = $reg && $reg->status === 'waiting_list';
+                $oldPosition = $wasWaiting ? $reg->waiting_list_position : null;
+
+                $reg = EventRegistration::updateOrCreate(
+                    ['event_id' => $event->id, 'student_id' => $student->id],
+                    [
+                        'status' => 'walk_in',
+                        'waiting_list_position' => null,
+                        'registered_at' => now(),
+                        'cancelled_at' => null,
+                    ]
+                );
+
+                if ($wasWaiting && !is_null($oldPosition)) {
+                    EventRegistration::where('event_id', $event->id)
+                        ->where('status', 'waiting_list')
+                        ->where('waiting_list_position', '>', $oldPosition)
+                        ->decrement('waiting_list_position');
+                }
             }
 
             $existing = Attendance::where('event_id', $event->id)
@@ -456,8 +505,26 @@ class AttendanceController extends Controller
                 'reason' => $validated['reason'],
             ]);
 
-            return $att;
+            return ['attendance' => $att];
         });
+
+        if (isset($markResult['error'])) {
+            if ($markResult['error'] === 'ERR_WALK_IN_NOT_ALLOWED') {
+                return response()->json([
+                    'success' => false,
+                    'error_code' => 'ERR_WALK_IN_NOT_ALLOWED',
+                    'message' => "{$student->full_name} is not registered for this event, and walk-in attendance is not permitted.",
+                ], 403);
+            }
+
+            return response()->json([
+                'success' => false,
+                'error_code' => 'ERR_NOT_REGISTERED',
+                'message' => "{$student->full_name} is not registered for this event. Select 'walk_in' status if walk-in attendance is permitted.",
+            ], 422);
+        }
+
+        $attendance = $markResult['attendance'];
 
         return response()->json([
             'success' => true,
