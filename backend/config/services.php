@@ -43,6 +43,11 @@ return [
         'key' => env('BREVO_API_KEY'),
     ],
 
+    'google_script' => [
+        'url' => env('GOOGLE_SCRIPT_MAIL_URL'),
+        'secret' => env('GOOGLE_SCRIPT_MAIL_SECRET'),
+    ],
+
     'firebase' => [
         'project_id' => env('FIREBASE_PROJECT_ID'),
         'client_email' => env('FIREBASE_CLIENT_EMAIL'),

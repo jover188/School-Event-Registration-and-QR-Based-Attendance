@@ -247,4 +247,56 @@ class StaffEmailConfirmationTest extends TestCase
         ])->assertStatus(201)
             ->assertJsonPath('data.status', 'active');
     }
+
+    public function test_admin_creating_staff_sends_via_google_apps_script_and_handles_unauthorized_json(): void
+    {
+        config([
+            'mail.default' => 'google_script',
+            'services.google_script.url' => 'https://script.google.com/macros/s/test-script/exec',
+            'services.google_script.secret' => 'test-shared-secret',
+            'mail.from.name' => 'Attendify',
+        ]);
+
+        Http::fake([
+            'https://script.google.com/macros/s/test-script/exec' => Http::sequence()
+                ->push(['ok' => true], 200)
+                ->push(['ok' => false, 'error' => 'Unauthorized'], 200),
+        ]);
+
+        $adminToken = $this->loginAsAdmin();
+
+        $first = $this->withHeaders([
+            'Authorization' => "Bearer {$adminToken}",
+        ])->postJson('/api/v1/admin/users', [
+            'role_id' => 2,
+            'email' => 'any.organizer@school.edu',
+            'password' => 'Organizer@1234',
+        ]);
+
+        $first->assertStatus(201)
+            ->assertJsonPath('data.status', 'pending')
+            ->assertJsonPath('message', 'Staff account created. A 1-click confirmation email was sent to any.organizer@school.edu.');
+
+        Http::assertSent(function ($request) {
+            $data = $request->data();
+            return $request->url() === 'https://script.google.com/macros/s/test-script/exec'
+                && ($data['secret'] ?? null) === 'test-shared-secret'
+                && ($data['to'] ?? null) === 'any.organizer@school.edu'
+                && str_contains($data['html'] ?? '', 'Organizer@1234')
+                && str_contains($data['html'] ?? '', '/verify-email?token=');
+        });
+
+        // Second call returns {"ok": false, "error": "Unauthorized"} so message notes failure cleanly.
+        $second = $this->withHeaders([
+            'Authorization' => "Bearer {$adminToken}",
+        ])->postJson('/api/v1/admin/users', [
+            'role_id' => 4,
+            'email' => 'any.management@gmail.com',
+            'password' => 'Management@1234',
+        ]);
+
+        $second->assertStatus(201)
+            ->assertJsonPath('data.status', 'pending')
+            ->assertJsonPath('message', 'Staff account created as pending confirmation, but email delivery failed. Check mail configuration and resend confirmation.');
+    }
 }

@@ -96,6 +96,7 @@ class EmailDeliveryService
         return match ($driver) {
             'resend' => $this->sendViaResend($toEmail, $subject, $html),
             'brevo' => $this->sendViaBrevo($toEmail, $subject, $html),
+            'google_script' => $this->sendViaGoogleScript($toEmail, $subject, $html),
             default => $this->sendViaLaravelMail($toEmail, $subject, $html),
         };
     }
@@ -107,7 +108,7 @@ class EmailDeliveryService
     {
         $configured = strtolower((string) config('mail.default', 'log'));
 
-        if (in_array($configured, ['resend', 'brevo'], true)) {
+        if (in_array($configured, ['resend', 'brevo', 'google_script'], true)) {
             return $configured;
         }
 
@@ -125,6 +126,9 @@ class EmailDeliveryService
             && empty($smtpPass);
 
         if ($configured === 'log' || $isUnconfiguredSmtp) {
+            if (! empty(config('services.google_script.url'))) {
+                return 'google_script';
+            }
             if (! empty(config('services.resend.key'))) {
                 return 'resend';
             }
@@ -236,6 +240,52 @@ class EmailDeliveryService
             return true;
         } catch (Throwable $e) {
             Log::warning('Brevo API request threw an exception.', [
+                'to' => $toEmail,
+                'error' => $e->getMessage(),
+            ]);
+            return false;
+        }
+    }
+
+    protected function sendViaGoogleScript(string $toEmail, string $subject, string $html): bool
+    {
+        $url = trim((string) config('services.google_script.url', ''));
+        $secret = (string) config('services.google_script.secret', '');
+        $fromName = trim((string) config('mail.from.name', config('app.name', 'Attendify')));
+
+        if ($url === '') {
+            Log::warning('Google Apps Script email skipped: GOOGLE_SCRIPT_MAIL_URL is not configured.', [
+                'to' => $toEmail,
+            ]);
+            return false;
+        }
+
+        try {
+            $response = Http::acceptJson()
+                ->timeout(15)
+                ->post($url, [
+                    'secret' => $secret,
+                    'to' => $toEmail,
+                    'subject' => $subject,
+                    'html' => $html,
+                    'from_name' => $fromName !== '' ? $fromName : 'Attendify',
+                ]);
+
+            $json = $response->json();
+            $scriptOk = is_array($json) ? (bool) ($json['ok'] ?? false) : $response->successful();
+
+            if (! $response->successful() || ! $scriptOk) {
+                Log::warning('Google Apps Script email delivery failed.', [
+                    'status' => $response->status(),
+                    'to' => $toEmail,
+                    'body' => $json ?? $response->body(),
+                ]);
+                return false;
+            }
+
+            return true;
+        } catch (Throwable $e) {
+            Log::warning('Google Apps Script request threw an exception.', [
                 'to' => $toEmail,
                 'error' => $e->getMessage(),
             ]);
