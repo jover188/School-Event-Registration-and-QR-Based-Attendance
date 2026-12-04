@@ -53,13 +53,6 @@
                                 </tr>
                             </table>
 
-                            @if (!empty($otpCode))
-                                <div style="margin:0 0 20px;padding:14px 16px;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
-                                    <div style="font-size:12px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:0.05em;">Verification Code (Optional)</div>
-                                    <div style="margin-top:4px;font-size:20px;font-weight:700;letter-spacing:0.18em;color:#0f172a;">{{ $otpCode }}</div>
-                                </div>
-                            @endif
-
                             <p style="margin:0 0 10px;font-size:13px;line-height:1.5;color:#6b7280;">
                                 This 1-click confirmation link expires in 24 hours. Please change your password after signing in. If the button does not open, copy and paste this URL into your browser:
                             </p>

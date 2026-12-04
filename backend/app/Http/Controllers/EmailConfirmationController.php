@@ -71,9 +71,6 @@ class EmailConfirmationController extends Controller
                 'email_verified_at' => now(),
             ]);
 
-            Cache::forget("email_verify_{$user->id}");
-            Cache::forget("email_verify_email_{$user->email}");
-
             ActivityLog::log('email_verified', 'auth', $user->id, [
                 'email' => $user->email,
                 'method' => '1_click_link',

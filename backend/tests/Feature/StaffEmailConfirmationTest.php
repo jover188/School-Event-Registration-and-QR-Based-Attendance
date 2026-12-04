@@ -77,6 +77,7 @@ class StaffEmailConfirmationTest extends TestCase
             $data = $request->data();
             $this->assertSame(['organizer.staff@gmail.com'], $data['to']);
             $this->assertStringContainsString('Organizer@1234', $data['html']);
+            $this->assertStringNotContainsString('Verification Code', $data['html']);
             if (preg_match('#https?://[^\s"\'<>]+/verify-email\?token=[a-f0-9]{64}#i', $data['html'], $matches)) {
                 $capturedUrl = $matches[0];
             }

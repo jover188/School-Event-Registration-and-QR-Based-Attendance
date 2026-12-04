@@ -11,7 +11,6 @@ use App\Models\Student;
 use App\Models\StudentQR;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Cache;
 use Tests\TestCase;
 
 class AuthAndStaffOperationsTest extends TestCase
@@ -31,9 +30,9 @@ class AuthAndStaffOperationsTest extends TestCase
             ->json($method, $uri, $data);
     }
 
-    public function test_verify_email_activates_pending_user_account(): void
+    public function test_pending_account_cannot_login_and_six_digit_code_endpoint_is_removed(): void
     {
-        $user = User::create([
+        User::create([
             'role_id' => 3,
             'email' => 'pending.student@school.edu',
             'password' => bcrypt('Pending@12345'),
@@ -41,121 +40,27 @@ class AuthAndStaffOperationsTest extends TestCase
             'email_verified_at' => null,
         ]);
 
-        // Login before verification must fail with 403 ERR_EMAIL_UNVERIFIED
-        $loginBefore = $this->postJson('/api/v1/auth/login', [
+        // Pending accounts are still blocked until the 1-click email link is used.
+        $this->postJson('/api/v1/auth/login', [
             'login' => 'pending.student@school.edu',
             'password' => 'Pending@12345',
-        ]);
-        $loginBefore->assertStatus(403)
+        ])->assertStatus(403)
             ->assertJsonPath('error_code', 'ERR_EMAIL_UNVERIFIED');
 
-        // Request verification code via resend-verification endpoint
-        $resendResp = $this->postJson('/api/v1/auth/resend-verification', [
+        // The 6-digit verification code endpoint no longer exists (404/405) and cannot activate accounts.
+        $codeResp = $this->postJson('/api/v1/auth/verify-email', [
             'email' => 'pending.student@school.edu',
+            'code' => '123456',
         ]);
-        $resendResp->assertStatus(200)
-            ->assertJsonPath('success', true);
+        $this->assertContains($codeResp->getStatusCode(), [404, 405]);
+        $this->assertSame('pending', User::where('email', 'pending.student@school.edu')->value('status'));
 
-        // Seed a known code in cache to verify
-        $code = '123456';
-        Cache::put("email_verify_{$user->id}", hash('sha256', $code), now()->addMinutes(15));
-        Cache::put("email_verify_email_{$user->email}", [
-            'code_hash' => hash('sha256', $code),
-            'user_id' => $user->id,
-        ], now()->addMinutes(15));
-
-        // Verify email
-        $verifyResp = $this->postJson('/api/v1/auth/verify-email', [
+        // Resending still issues a 1-click confirmation link (no 6-digit code).
+        $this->postJson('/api/v1/auth/resend-verification', [
             'email' => 'pending.student@school.edu',
-            'code' => $code,
-        ]);
-        $verifyResp->assertStatus(200)
+        ])->assertStatus(200)
             ->assertJsonPath('success', true);
-
-        $user->refresh();
-        $this->assertEquals('active', $user->status);
-        $this->assertNotNull($user->email_verified_at);
-
-        // Login after verification succeeds
-        $loginAfter = $this->postJson('/api/v1/auth/login', [
-            'login' => 'pending.student@school.edu',
-            'password' => 'Pending@12345',
-        ]);
-        $loginAfter->assertStatus(200);
     }
-
-    public function test_verify_email_rejects_invalid_token(): void
-    {
-        $user = User::create([
-            'role_id' => 3,
-            'email' => 'wrong.token@school.edu',
-            'password' => bcrypt('Pending@12345'),
-            'status' => 'pending',
-            'email_verified_at' => null,
-        ]);
-
-        Cache::put("email_verify_{$user->id}", hash('sha256', '123456'), now()->addMinutes(15));
-
-        $resp = $this->postJson('/api/v1/auth/verify-email', [
-            'email' => 'wrong.token@school.edu',
-            'code' => '999999',
-        ]);
-
-        $resp->assertStatus(422)
-            ->assertJsonPath('error_code', 'ERR_INVALID_TOKEN');
-    }
-
-    public function test_verify_email_rejects_expired_token(): void
-    {
-        $user = User::create([
-            'role_id' => 3,
-            'email' => 'expired.token@school.edu',
-            'password' => bcrypt('Pending@12345'),
-            'status' => 'pending',
-            'email_verified_at' => null,
-        ]);
-
-        // Code not requested or expired in cache
-        $resp = $this->postJson('/api/v1/auth/verify-email', [
-            'email' => 'expired.token@school.edu',
-            'code' => '123456',
-        ]);
-
-        $resp->assertStatus(422)
-            ->assertJsonPath('error_code', 'ERR_TOKEN_EXPIRED');
-    }
-
-    public function test_verify_email_prevents_token_reuse(): void
-    {
-        $user = User::create([
-            'role_id' => 3,
-            'email' => 'reuse.token@school.edu',
-            'password' => bcrypt('Pending@12345'),
-            'status' => 'pending',
-            'email_verified_at' => null,
-        ]);
-
-        Cache::put("email_verify_{$user->id}", hash('sha256', '123456'), now()->addMinutes(15));
-
-        // First verification: succeeds
-        $firstResp = $this->postJson('/api/v1/auth/verify-email', [
-            'email' => 'reuse.token@school.edu',
-            'code' => '123456',
-        ]);
-        $firstResp->assertStatus(200);
-
-        // Reset user back to pending
-        User::where('id', $user->id)->update(['status' => 'pending', 'email_verified_at' => null]);
-
-        // Second verification with the same token: token was forgotten, must return ERR_TOKEN_EXPIRED
-        $secondResp = $this->postJson('/api/v1/auth/verify-email', [
-            'email' => 'reuse.token@school.edu',
-            'code' => '123456',
-        ]);
-        $secondResp->assertStatus(422)
-            ->assertJsonPath('error_code', 'ERR_TOKEN_EXPIRED');
-    }
-
     public function test_activity_log_handles_long_user_agent_without_error(): void
     {
         $longUserAgent = str_repeat('Mozilla/5.0 (CustomLongBrowserAgent) ', 20); // > 500 chars
@@ -171,40 +76,6 @@ class AuthAndStaffOperationsTest extends TestCase
         $logTruncated = ActivityLog::log('test_truncate_ua', 'testing', null, ['foo' => 'bar']);
         $this->assertNotNull($logTruncated->id);
         $this->assertEquals(1000, strlen($logTruncated->user_agent));
-    }
-
-    public function test_verify_email_rejects_missing_token_and_inactive_accounts(): void
-    {
-        $inactiveUser = User::create([
-            'role_id' => 3,
-            'email' => 'inactive.user@school.edu',
-            'password' => bcrypt('Inactive@12345'),
-            'status' => 'inactive',
-            'email_verified_at' => null,
-        ]);
-
-        // Attempting to verify inactive account must be rejected with 403
-        $resp = $this->postJson('/api/v1/auth/verify-email', [
-            'email' => 'inactive.user@school.edu',
-            'code' => '123456',
-        ]);
-        $resp->assertStatus(403)
-            ->assertJsonPath('error_code', 'ERR_ACCOUNT_INACTIVE');
-
-        // Attempting to verify pending account without token/code must fail with 422
-        $pendingUser = User::create([
-            'role_id' => 3,
-            'email' => 'another.pending@school.edu',
-            'password' => bcrypt('Pending@12345'),
-            'status' => 'pending',
-            'email_verified_at' => null,
-        ]);
-
-        $noTokenResp = $this->postJson('/api/v1/auth/verify-email', [
-            'email' => 'another.pending@school.edu',
-        ]);
-        $noTokenResp->assertStatus(422)
-            ->assertJsonPath('error_code', 'ERR_INVALID_TOKEN');
     }
 
     public function test_staff_can_cancel_registration_and_promote_waiting_list(): void

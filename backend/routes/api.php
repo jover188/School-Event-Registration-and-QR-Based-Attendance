@@ -25,7 +25,6 @@ Route::prefix('v1')->group(function () {
     // ========================================================================
     Route::prefix('auth')->group(function () {
         Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:5,1');
-        Route::post('/verify-email', [AuthController::class, 'verifyEmail'])->middleware('throttle:5,1');
         Route::post('/resend-verification', [AuthController::class, 'resendVerification'])->middleware('throttle:5,1');
     });
 

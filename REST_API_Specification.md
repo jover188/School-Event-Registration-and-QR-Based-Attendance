@@ -132,26 +132,10 @@ Every JSON response conforms to a consistent structure.
 
 ---
 
-### 2.2 Verify Email
-- **Method & Route:** `POST /auth/verify-email`
-- **Access:** Public
-- **Request Body:**
-```json
-{
-  "email": "student@school.edu",
-  "token": "49bf8a892f39d2c49901a..."
-}
-```
-- **Response `200 OK`:**
-```json
-{
-  "success": true,
-  "message": "Email verified successfully. You may now log in.",
-  "data": {
-    "status": "active"
-  }
-}
-```
+### 2.2 Email Confirmation (1-Click Link)
+- **No 6-digit verification code and no `POST /auth/verify-email` endpoint.** Newly created Organizer / School Management accounts start as `pending` and receive an email containing a single-use **1-click confirmation link** (`GET /verify-email?token=<64-hex>`, a web route outside `/api/v1`, valid 24 hours).
+- Clicking the link activates the account (`status = active`, `email_verified_at` set). Until then, `POST /auth/login` returns `403 ERR_EMAIL_UNVERIFIED`.
+- **Resend:** `POST /auth/resend-verification` with `{ "email": "staff@school.edu" }` (Public, throttled) issues a fresh 1-click link.
 
 ---
 

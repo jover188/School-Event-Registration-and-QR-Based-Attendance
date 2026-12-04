@@ -11,7 +11,6 @@ use App\Models\User;
 use App\Services\EmailDeliveryService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password;
@@ -362,103 +361,6 @@ class AuthController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Confirmation email sent to your inbox.',
-        ]);
-    }
-
-    /**
-     * Verify School Email / Activate Pending Account
-     */
-    public function verifyEmail(Request $request): JsonResponse
-    {
-        $validated = $request->validate([
-            'email' => ['required', 'email'],
-            'code' => ['nullable', 'string'],
-            'token' => ['nullable', 'string'],
-        ]);
-
-        $code = $validated['code'] ?? $validated['token'] ?? null;
-        if (empty($code)) {
-            return response()->json([
-                'success' => false,
-                'error_code' => 'ERR_INVALID_TOKEN',
-                'message' => 'A verification code or token is required to activate your account.',
-            ], 422);
-        }
-
-        $user = User::where('email', $validated['email'])->first();
-
-        if (!$user) {
-            return response()->json([
-                'success' => false,
-                'error_code' => 'ERR_USER_NOT_FOUND',
-                'message' => 'No user account found with that email address.',
-            ], 404);
-        }
-
-        if ($user->status === 'inactive') {
-            return response()->json([
-                'success' => false,
-                'error_code' => 'ERR_ACCOUNT_INACTIVE',
-                'message' => 'Your account has been deactivated. Please contact an administrator.',
-            ], 403);
-        }
-
-        if ($user->status === 'active') {
-            return response()->json([
-                'success' => true,
-                'message' => 'Email is already verified. Your account is active.',
-                'data' => [
-                    'user_id' => $user->id,
-                    'email' => $user->email,
-                    'status' => $user->status,
-                ],
-            ]);
-        }
-
-        $cachedHash = Cache::get("email_verify_{$user->id}");
-        if (!$cachedHash) {
-            $emailCache = Cache::get("email_verify_email_{$user->email}");
-            if ($emailCache && isset($emailCache['code_hash'])) {
-                $cachedHash = $emailCache['code_hash'];
-            }
-        }
-
-        if (!$cachedHash) {
-            return response()->json([
-                'success' => false,
-                'error_code' => 'ERR_TOKEN_EXPIRED',
-                'message' => 'Verification code has expired or was not requested.',
-            ], 422);
-        }
-
-        if (!hash_equals($cachedHash, hash('sha256', $code))) {
-            return response()->json([
-                'success' => false,
-                'error_code' => 'ERR_INVALID_TOKEN',
-                'message' => 'The verification code provided is invalid.',
-            ], 422);
-        }
-
-        Cache::forget("email_verify_{$user->id}");
-        Cache::forget("email_verify_email_{$user->email}");
-
-        $user->update([
-            'status' => 'active',
-            'email_verified_at' => $user->email_verified_at ?? now(),
-        ]);
-
-        ActivityLog::log('email_verified', 'auth', $user->id, [
-            'email' => $user->email,
-        ], $user->id);
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Email verified successfully. Your account is now active.',
-            'data' => [
-                'user_id' => $user->id,
-                'email' => $user->email,
-                'status' => $user->status,
-            ],
         ]);
     }
 

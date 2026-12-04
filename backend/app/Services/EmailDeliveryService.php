@@ -16,15 +16,14 @@ use Throwable;
 class EmailDeliveryService
 {
     /**
-     * Generate single-use 1-click confirmation link + 6-digit OTP code,
-     * cache both, and dispatch the confirmation email.
+     * Generate a single-use 1-click confirmation link, cache it,
+     * and dispatch the confirmation email.
      *
      * @return array{sent: bool, confirmation_url: string}
      */
     public function issueAndSendConfirmation(User $user, ?string $initialPassword = null): array
     {
         $rawToken = bin2hex(random_bytes(32));
-        $otpCode = sprintf('%06d', random_int(100000, 999999));
 
         Cache::put(
             'email_confirm_link_' . hash('sha256', $rawToken),
@@ -32,15 +31,8 @@ class EmailDeliveryService
             now()->addHours(24),
         );
 
-        // Preserve OTP verification compatibility for POST /api/v1/auth/verify-email.
-        Cache::put("email_verify_{$user->id}", hash('sha256', $otpCode), now()->addMinutes(15));
-        Cache::put("email_verify_email_{$user->email}", [
-            'code_hash' => hash('sha256', $otpCode),
-            'user_id' => $user->id,
-        ], now()->addMinutes(15));
-
         $confirmationUrl = route('verify.email.link', ['token' => $rawToken]);
-        $sent = $this->sendStaffConfirmation($user, $confirmationUrl, $otpCode, $initialPassword);
+        $sent = $this->sendStaffConfirmation($user, $confirmationUrl, $initialPassword);
 
         return [
             'sent' => $sent,
@@ -54,7 +46,6 @@ class EmailDeliveryService
     public function sendStaffConfirmation(
         User $user,
         string $confirmationUrl,
-        ?string $otpCode = null,
         ?string $initialPassword = null,
     ): bool {
         $roleLabel = match ((int) $user->role_id) {
@@ -73,7 +64,6 @@ class EmailDeliveryService
             'roleArticle' => $roleArticle,
             'recipientEmail' => $user->email,
             'confirmationUrl' => $confirmationUrl,
-            'otpCode' => $otpCode,
             'initialPassword' => $initialPassword,
         ])->render();
 

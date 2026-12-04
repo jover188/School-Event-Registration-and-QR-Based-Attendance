@@ -444,41 +444,6 @@ paths:
   # ==========================================================================
   # 2. Authentication & Profile Endpoints
   # ==========================================================================
-  /auth/verify-email:
-    post:
-      summary: Verify Email
-      description: Verifies a student's school email address using the verification token.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - email
-                - token
-              properties:
-                email:
-                  type: string
-                  format: email
-                  example: "student@school.edu"
-                token:
-                  type: string
-                  example: "49bf8a892f39d2c49901a..."
-      responses:
-        '200':
-          description: Email verified successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/StandardResponse'
-        '422':
-          description: Invalid or expired verification token
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-
   /auth/login:
     post:
       summary: User Authentication
