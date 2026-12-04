@@ -94,7 +94,7 @@ sequenceDiagram
 
 ---
 
-## 1.3 QR Attendance & Verification Flow (Check-In)
+## 1.3 QR Attendance & Verification Flow (Option C: Auto Check-In / Check-Out & Auto Time-Out)
 
 ```mermaid
 sequenceDiagram
@@ -104,38 +104,40 @@ sequenceDiagram
     participant API as Laravel REST API
     participant DB as MySQL Database
 
-    Organizer->>Mobile: Select Event & Set Scanner Mode to Check-In
+    Organizer->>Mobile: Select Event & Open Scanner (default mode: auto)
     Mobile->>Organizer: Ready camera viewfinder
     actor Student as Student
     Student->>Organizer: Present Permanent QR (64-char Hex)
     Organizer->>Mobile: Scan QR Code
-    Mobile->>API: POST /api/v1/events/{id}/attendance/scan {qr_token, mode: "check_in"}
-    API->>DB: Validate QR token exists & is active
-    alt QR Invalid or Revoked
-        API-->>Mobile: 422 Unprocessable (QR invalid/revoked)
-        Mobile-->>Organizer: Display Error Banner (Red)
-    else QR Valid
-        API->>DB: Resolve student profile (photo, full name, student ID)
-        API->>DB: Verify event is currently ongoing/open
-        API->>DB: Check if check-in already recorded
-        alt Check-In Already Recorded
-            API-->>Mobile: 409 Conflict (Already checked in at [time])
-            Mobile-->>Organizer: Display Duplicate Warning (Yellow)
-        else Fresh Check-In
-            API->>DB: Check registration status
-            alt Unregistered & Walk-In Disallowed
-                API-->>Mobile: 403 Forbidden (Student not registered; walk-in not permitted)
-                Mobile-->>Organizer: Display Not Registered Banner
-            else Eligible (Registered OR Walk-In Enabled)
-                API->>API: Determine Status (Present vs. Late vs. Walk-In)<br/>Current Time > Start Time + Grace Period?
-                API->>DB: Create attendance record (store scanner_id)
-                alt Walk-In Student
-                    API->>DB: Auto-create event_registration (status: 'walk_in')
+    Mobile->>API: POST /api/v1/events/{id}/attendance/scan {qr_token, mode: "auto"|"check_in"|"check_out"}
+    API->>DB: Sync event expiration (checkAndTransitionStatus) & verify status is published/ongoing
+    API->>API: Enforce Asia/Manila window (hasStarted && !hasEnded)
+    alt Before Event Start Time
+        API-->>Mobile: 422 Unprocessable (ERR_EVENT_NOT_STARTED)
+    else At or After Event End Time
+        API-->>Mobile: 422 Unprocessable (ERR_EVENT_NOT_ACTIVE)
+    else Within Active Event Window
+        API->>DB: Validate QR token exists & is active
+        alt QR Invalid or Revoked
+            API-->>Mobile: 422 Unprocessable (ERR_QR_INVALID_OR_REVOKED)
+            Mobile-->>Organizer: Display Error Banner (Red)
+        else QR Valid
+            API->>DB: Resolve student profile & lock attendance row
+            alt First Scan (mode: auto or check_in)
+                API->>DB: Check registration status & eligibility
+                alt Unregistered & Walk-In Disallowed / Ineligible
+                    API-->>Mobile: 403 Forbidden (ERR_WALK_IN_NOT_ALLOWED / ERR_AUDIENCE_INELIGIBLE)
+                else Eligible (Registered OR Walk-In Enabled)
+                    API->>API: Determine Status (Present vs. Late vs. Walk-In)
+                    API->>DB: Create attendance record (auto_checked_out = false, store scanner_id)
+                    API-->>Mobile: 200 OK (action: checked_in, Student Photo, Name, Status)
                 end
-                API->>DB: Log attendance in activity_logs
-                API-->>Mobile: 200 OK (Student Photo, Name, Status: Present/Late/Walk-in, Time)
-                Mobile-->>Organizer: Display Verification Card (Photo, Name, Status Badge)
-                Organizer->>Organizer: Visually confirm student matches displayed photo
+            else Second Scan While Checked In (mode: auto or check_out)
+                API->>DB: Set check_out_time = now(), auto_checked_out = false
+                API->>DB: Log attendance_check_out in activity_logs
+                API-->>Mobile: 200 OK (action: checked_out, check_out_time, auto_checked_out: false)
+            else Already Checked Out
+                API-->>Mobile: 409 Conflict (ERR_ALREADY_CHECKED_OUT)
             end
         end
     end
@@ -151,13 +153,15 @@ stateDiagram-v2
     Draft --> Pending_Approval : Organizer submits for approval
     Pending_Approval --> Published : Admin approves
     Pending_Approval --> Draft : Admin rejects (with remarks)
-    Published --> Ongoing : Event start time reached
-    Ongoing --> Completed : Event end time reached
+    Published --> Completed : Event end time reached (Scheduler / Lazy Sync + Auto Check-Out)
+    Ongoing --> Completed : Event end time reached (Scheduler / Lazy Sync + Auto Check-Out)
     Published --> Cancelled : Organizer requests & Admin approves
     Ongoing --> Cancelled : Emergency cancellation (Admin approved)
     Cancelled --> [*]
     Completed --> [*]
 ```
+
+> **Note:** Approved events remain in `published` status until their scheduled `end_time` so student registration windows remain independent of event start; QR attendance scanning enforces `hasStarted() && !hasEnded()` directly in `Asia/Manila`. When an event reaches `end_time`, `attendance:auto-checkout` (`AttendanceTimeoutService`) and lazy convergence (`Event::syncExpiredEvents()` / `checkAndTransitionStatus()`) transition it to `completed` and automatically check out checked-in attendees who have no `check_out_time` (`auto_checked_out = true`).
 
 ---
 
@@ -304,8 +308,9 @@ erDiagram
         bigint event_id FK
         bigint student_id FK
         bigint event_registration_id FK
-        datetime check_in_time
+        datetime check_in_time "Nullable"
         datetime check_out_time "Nullable"
+        boolean auto_checked_out "Default: false"
         enum status "present, absent, late, excused, walk_in"
         bigint scanner_id FK "Organizer/Staff who scanned"
         timestamp created_at
@@ -544,8 +549,9 @@ CREATE TABLE `attendances` (
     `event_id` BIGINT UNSIGNED NOT NULL,
     `student_id` BIGINT UNSIGNED NOT NULL,
     `event_registration_id` BIGINT UNSIGNED NOT NULL,
-    `check_in_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `check_in_time` DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
     `check_out_time` DATETIME NULL DEFAULT NULL,
+    `auto_checked_out` TINYINT(1) NOT NULL DEFAULT 0,
     `status` ENUM('present', 'absent', 'late', 'excused', 'walk_in') NOT NULL DEFAULT 'present',
     `scanner_id` BIGINT UNSIGNED NULL DEFAULT NULL,
     `created_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
@@ -774,11 +780,15 @@ DB::transaction(function () use ($event, $registration) {
 ```
 
 ### 5.5 Notification 30-Day Purge Scheduled Job
-A scheduled daily task executed in Laravel (`routes/console.php` or `app/Console/Kernel.php`):
+A scheduled daily task executed in Laravel (`backend/routes/console.php`):
 ```php
 Schedule::call(function () {
-    DB::table('notifications')
-        ->where('created_at', '<', now()->subDays(30))
+    $deleted = Notification::where('created_at', '<', Carbon::now()->subDays(30))
         ->delete();
-})->dailyAt('02:00');
+})->dailyAt('00:05')->name('purge-old-notifications')->withoutOverlapping();
 ```
+
+### 5.6 Automatic Event Expiration & Check-Out (`AttendanceTimeoutService`)
+- `backend/routes/console.php` schedules `php artisan attendance:auto-checkout` (`everyMinute()->withoutOverlapping()`), backed by `App\Services\AttendanceTimeoutService::processExpiredEvents()`.
+- For any `published`, `ongoing`, or `completed` event whose scheduled end time (`event_date + end_time` in `Asia/Manila`) has passed, `AttendanceTimeoutService` atomically transitions `published`/`ongoing` events to `completed` and sets `check_out_time = endDateTime()` and `auto_checked_out = true` **only** on rows where `check_in_time IS NOT NULL AND check_out_time IS NULL AND status != 'absent'` (preserving manual check-outs and leaving absent records unchecked-out).
+- **Render Cron / Lazy Convergence:** On environments without an always-on cron daemon (such as Render free tier), `Event::syncExpiredEvents()` and `$event->checkAndTransitionStatus()` are invoked lazily on event reads, attendance queries/scans, student attendance history, and report/export endpoints so expired events and automatic check-outs converge immediately on demand.

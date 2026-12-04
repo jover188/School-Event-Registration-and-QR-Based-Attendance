@@ -13,6 +13,11 @@
 ### Quick Commands
 - **Start local API server:** `php artisan serve --host=127.0.0.1 --port=8000`
 - **Run test suite (SQLite `:memory:`):** `php artisan test`
+- **Auto-close expired events & auto-checkout forgotten check-outs:** `php artisan attendance:auto-checkout`
+- **Run Laravel scheduler tick (includes `attendance:auto-checkout` every minute):** `php artisan schedule:run`
+
+### Scheduled Tasks & Lazy Convergence
+`backend/routes/console.php` schedules `attendance:auto-checkout` every minute (via `App\Services\AttendanceTimeoutService`) alongside event reminder jobs, `auto-close-events`, and the daily 30-day notification purge. For deployments without an always-on cron worker (e.g., Render free tier), `Event::syncExpiredEvents()` and `$event->checkAndTransitionStatus()` also run lazily on event, attendance, and report reads/exports so expired events transition to `completed` and unchecked-out attendees are automatically checked out at the event's scheduled `end_time` (`auto_checked_out = true`).
 
 <p align="center">
 <a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>

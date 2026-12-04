@@ -12,12 +12,12 @@
 The **School Event Registration and QR-Based Attendance Management System** is a decoupled client-server platform built with a **Laravel 11 REST API backend**, **MySQL / MariaDB relational database**, and a **Flutter cross-platform application** (Android, iOS, Linux Desktop, Web).
 
 It replaces manual paper/spreadsheet event workflows with:
-- Institutional account integration via the school **Student Information System (SIS)** (and pre-provisioned demo accounts via database seeders in development/demo environments) with login via either **numeric Student ID** (e.g., `20260001`) or **school email** (open self-registration and self-service forgot-password are omitted; student profiles are immutable institutional records with contact number omitted and passwords managed via institutional administrator reset).
+- Institutional account integration via the school **Student Information System (SIS)** (and pre-provisioned demo accounts via database seeders in development/demo environments) with login via either **numeric Student ID** (e.g., `20260001`) or **school email** (open self-registration and self-service forgot-password are omitted; student profiles are immutable institutional records managed via administrator updates/resets, while `contact_number` remains stored in `students` for institutional records and absentee reporting).
 - **Single active session enforcement** (logging in on a new device invalidates previous tokens).
 - **Permanent student QR codes** (`64-char hex`, containing zero PII) with self-service instant reissue/revocation.
 - **Event lifecycle governance** requiring Administrator approval before publishing or cancelling events.
 - **Automated capacity & waiting list management** with transactional auto-promotion when slots open.
-- **QR attendance scanning** supporting both **check-in** and **check-out** modes, configurable **late grace periods** (default 15 minutes), **walk-in attendance** handling, and **on-screen visual identity verification** (student profile photo + full name).
+- **Option C QR attendance scanning** (`mode: auto | check_in | check_out`, default `auto`) with `Asia/Manila` schedule enforcement (`hasStarted() && !hasEnded()`), configurable **late grace periods** (default 15 minutes), **walk-in attendance** handling, **automatic check-out** on event end (`attendance:auto-checkout` + lazy convergence setting `auto_checked_out = true` without overwriting manual check-outs), and **on-screen visual identity verification** (student profile photo + full name).
 - **7 institutional report types** with **PDF**, **CSV**, and **Excel (`.xlsx`)** export capabilities and complete **audit logging**.
 
 ---
@@ -107,12 +107,12 @@ The system enforces strict Role-Based Access Control (`CheckRole` middleware usi
 
 1. **`roles`**: `id`, `name`, `slug` (`administrator`, `organizer`, `student`, `management`), `description`
 2. **`users`**: `id`, `role_id`, `email`, `password`, `status` (`pending`, `active`, `inactive`), `email_verified_at`, `active_session_id`
-3. **`students`**: `id`, `user_id`, `student_id_number` (unique numeric), `first_name`, `middle_name`, `last_name`, `course`, `year_level`, `section`, `department`, `contact_number` (omitted from client profile mutations and student views), `profile_photo_path`
+3. **`students`**: `id`, `user_id`, `student_id_number` (unique numeric), `first_name`, `middle_name`, `last_name`, `course`, `year_level`, `section`, `department`, `contact_number`, `profile_photo_path`
 4. **`student_qrs`**: `id`, `student_id`, `qr_token` (unique 64-char hex), `status` (`active`, `revoked`), `revoked_at`
 5. **`events`**: `id`, `organizer_id`, `title`, `description`, `venue`, `event_date`, `start_time`, `end_time`, `registration_start`, `registration_end`, `max_participants` (nullable), `late_grace_period_minutes` (default 15), `walk_in_allowed` (bool), `status` (`draft`, `pending_approval`, `published`, `ongoing`, `completed`, `cancelled`)
 6. **`event_approvals`**: `id`, `event_id`, `admin_id`, `approval_type` (`publish`, `cancellation`), `status` (`approved`, `rejected`), `remarks`
 7. **`event_registrations`**: `id`, `event_id`, `student_id` (unique `[event_id, student_id]`), `status` (`registered`, `waiting_list`, `cancelled`, `walk_in`), `waiting_list_position`, `registered_at`, `cancelled_at`
-8. **`attendances`**: `id`, `event_id`, `student_id` (unique `[event_id, student_id]`), `event_registration_id`, `check_in_time`, `check_out_time`, `status` (`present`, `absent`, `late`, `excused`, `walk_in`), `scanner_id`
+8. **`attendances`**: `id`, `event_id`, `student_id` (unique `[event_id, student_id]`), `event_registration_id`, `check_in_time`, `check_out_time`, `auto_checked_out` (bool default `false`), `status` (`present`, `absent`, `late`, `excused`, `walk_in`), `scanner_id`
 9. **`attendance_corrections`**: `id`, `attendance_id`, `corrected_by`, `original_status`, `new_status`, `reason`
 10. **`notifications`**: `id`, `user_id`, `title`, `message`, `notification_type`, `is_read`, `payload` (JSON)
 11. **`notification_preferences`**: `id`, `user_id`, `new_event_published`, `registration_confirmed`, `event_reminders`, `event_updates`, `waiting_list_promoted`, `admin_announcements`
@@ -130,7 +130,7 @@ The system enforces strict Role-Based Access Control (`CheckRole` middleware usi
   - `CheckRole` and `EnforceSingleSession` middleware.
   - All 9 API v1 controllers (`AuthController`, `StudentQRController`, `EventController`, `RegistrationController`, `AttendanceController`, `NotificationController`, `DashboardController`, `ReportController`, `AdminController`) covering 47 routes (including `verify-email`, staff registration cancellation, admin QR reissue, manual attendance marking, and admin announcements; student profile mutation via `PUT|POST /api/v1/profile` and student password modification via `POST /api/v1/profile/change-password` strictly return `403 Forbidden` with audit logging; self-service forgot/reset password omitted in favor of administrator reset and SIS integration).
   - Centralized `NotificationService` enforcing mandatory vs. optional user notification preferences.
-  - Scheduled console tasks (`event-reminder-24h`, `event-reminder-1h`, `purge-old-notifications`, `auto-close-events`) in `routes/console.php`.
+  - Scheduled console tasks (`event-reminder-24h`, `event-reminder-1h`, `event-start-notification`, `event-end-notification`, `auto-close-events`, `attendance:auto-checkout`, `purge-old-notifications`) in `routes/console.php`, backed by `AttendanceTimeoutService` and lazy expiration sync (`Event::syncExpiredEvents()` / `Event::checkAndTransitionStatus()`).
   - Complete PDF (7 DomPDF Blade templates), Excel (7 `Maatwebsite\Excel` export classes), and CSV streaming exports for all 7 institutional report types with optional query filters.
   - 62 automated feature/unit tests (303 assertions) passing on in-memory SQLite (`SchoolAttendanceWorkflowTest`, `AuthorizationPolicyTest`, `ReportExportTest`, `AuthAndStaffOperationsTest`, `NotificationServiceTest`, `DemoSchoolDataSeederTest`, `StudentProfileSecurityTest`).
 - **Mobile Application (`mobile/`)**:

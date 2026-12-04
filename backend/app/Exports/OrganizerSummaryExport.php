@@ -59,6 +59,7 @@ class OrganizerSummaryExport implements
                     ->count();
                 $organizer->total_attendances = Attendance::whereIn('event_id', $eventIds)
                     ->where('status', '!=', 'absent')
+                    ->whereNotNull('check_in_time')
                     ->count();
                 return $organizer;
             });

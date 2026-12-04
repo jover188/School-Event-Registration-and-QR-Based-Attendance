@@ -44,6 +44,8 @@
             <th>Department</th>
             <th>Year Level</th>
             <th>Check-In Time</th>
+            <th>Check-Out Time</th>
+            <th>Check-Out Type</th>
         </tr>
     </thead>
     <tbody>
@@ -56,9 +58,11 @@
             <td>{{ $att->student?->department ?? '—' }}</td>
             <td>{{ $att->student?->year_level ?? '—' }}</td>
             <td>{{ $att->check_in_time?->format('h:i A') ?? '—' }}</td>
+            <td>{{ $att->check_out_time?->format('h:i A') ?? 'N/A' }}</td>
+            <td>{{ \App\Http\Controllers\Api\V1\ReportController::resolveCheckoutLabel($att) }}</td>
         </tr>
         @empty
-        <tr><td colspan="7" style="text-align:center; padding:20px; color:#888;">No walk-in attendees recorded.</td></tr>
+        <tr><td colspan="9" style="text-align:center; padding:20px; color:#888;">No walk-in attendees recorded.</td></tr>
         @endforelse
     </tbody>
 </table>

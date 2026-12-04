@@ -447,6 +447,8 @@ class RegistrationController extends Controller
      */
     public function studentRegistrations(Request $request): JsonResponse
     {
+        Event::syncExpiredEvents();
+
         $student = $request->user()->student;
 
         if (!$student) {

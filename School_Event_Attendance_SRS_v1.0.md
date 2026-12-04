@@ -552,8 +552,12 @@ event.
 The system shall support the following canonical event states: `draft`,
 `pending_approval` (displayed as Pending Approval), `published`
 (displayed as Published/Open), `ongoing`, `completed`, and `cancelled`.
-QR attendance scanning shall be permitted when an event is in `published`
-or `ongoing` status.
+Approved events remain in `published` status until their scheduled
+`end_time` so registration windows remain independent of event start,
+and transition to `completed` once `end_time` passes. QR attendance
+scanning shall be permitted only when an event is in `published` or
+`ongoing` status AND the current `Asia/Manila` server time satisfies
+`hasStarted() && !hasEnded()`.
 
 ### EVENT-005 Publish Event (Admin Approval Required)
 
@@ -711,7 +715,7 @@ permanent QR using the mobile application.
 
 ### QR-006 Student Identification and Verification
 
-When an organizer scans a student's permanent QR code (`POST /api/v1/events/{id}/attendance/scan` with `mode: check_in | check_out`), the backend atomically validates the QR token, event status, registration/walk-in eligibility, and duplicate scan status, records the check-in or check-out, and immediately returns the student's **profile photo, full name, student ID, and attendance status** for on-screen visual identity verification by the organizer (who may issue an audited correction via `ATT-011` if any discrepancy is observed).
+When an organizer scans a student's permanent QR code (`POST /api/v1/events/{id}/attendance/scan` with `mode: auto | check_in | check_out`, defaulting to `auto`), the backend atomically validates the QR token, event status and schedule window (`hasStarted() && !hasEnded()` in `Asia/Manila`), registration/walk-in eligibility, and duplicate scan status, records the check-in or check-out, and immediately returns the student's **profile photo, full name, student ID, and attendance status** (`action`, `mode`, `auto_checked_out`) for on-screen visual identity verification by the organizer (who may issue an audited correction via `ATT-011` if any discrepancy is observed).
 
 ### QR-007 Event Context
 
@@ -757,13 +761,18 @@ any student personal information.
 ### ATT-001 Event Scanner
 
 Authorized event organizers shall be able to select an event (`published`
-or `ongoing`) and open its attendance scanner. The scanner supports both
-`check_in` and `check_out` modes.
+or `ongoing`) and open its attendance scanner. Scanning is enforced
+against the event schedule (`hasStarted() && !hasEnded()` in
+`Asia/Manila`; scans before `start_time` return `ERR_EVENT_NOT_STARTED`,
+and scans at/after `end_time` transition the event to `completed` and
+return `ERR_EVENT_NOT_ACTIVE`). The scanner supports Option C `auto` mode
+(default: first scan checks in, second scan checks out) as well as
+explicit `check_in` and `check_out` modes.
 
 ### ATT-002 Scan Student QR
 
-The organizer shall be able to scan a student's permanent QR for
-check-in or check-out.
+The organizer shall be able to scan a student's permanent QR in `auto`,
+`check_in`, or `check_out` mode.
 
 ### ATT-003 Identify Student
 
@@ -792,6 +801,7 @@ An attendance record shall contain:
 -   Linked Registration (`event_registration_id`)
 -   Check-in date/time (`check_in_time`)
 -   Check-out date/time (`check_out_time`, when applicable)
+-   Automatic check-out flag (`auto_checked_out`, boolean default `false`)
 -   Attendance status (`present`, `absent`, `late`, `excused`, `walk_in`)
 -   Scanner/organizer (`scanner_id`, stored for auditability)
 
@@ -829,11 +839,18 @@ time plus the configured late grace period (default 15 minutes), the
 attendance status shall be automatically set to `late` instead of
 `present`.
 
-### ATT-013 Check-Out
+### ATT-013 Check-Out & Automatic Time-Out
 
-The system shall support a check-out scan for each checked-in student
-per event. The check-out time (`check_out_time`) shall be recorded in
-the attendance record.
+The system shall support a manual check-out scan for each checked-in
+student per event (`auto_checked_out = false`). If an attendee does not
+manually scan out before the event's scheduled `end_time`, the
+`attendance:auto-checkout` scheduled command (`AttendanceTimeoutService`)
+and lazy convergence (`Event::syncExpiredEvents()` /
+`checkAndTransitionStatus()`) shall automatically close the event as
+`completed` and set `check_out_time` to the event's scheduled end time
+with `auto_checked_out = true` (only for records where
+`check_in_time IS NOT NULL AND check_out_time IS NULL AND status != 'absent'`,
+never overwriting existing manual check-outs).
 
 ### ATT-014 Walk-In Attendance
 
@@ -862,34 +879,34 @@ attendance history across events.
 
 ## 10.1 Check-In Flow
 
-The official atomic check-in flow (`POST /api/v1/events/{id}/attendance/scan` with `mode: "check_in"`) shall be:
+The official atomic check-in flow (`POST /api/v1/events/{id}/attendance/scan` with `mode: "auto"` [default] or `"check_in"`) shall be:
 
 1.  Student logs in.
 2.  Student registers for the event (or arrives as a walk-in if enabled).
 3.  Student accesses their permanent QR.
 4.  Student attends the event.
-5.  Organizer selects the event in the scanner (`check_in` mode).
+5.  Organizer selects the event in the scanner (`auto` or `check_in` mode).
 6.  Organizer scans the student's permanent QR.
-7.  Mobile application sends the `qr_token`, event ID, and `mode: "check_in"` to the backend.
+7.  Mobile application sends the `qr_token`, event ID, and `mode` (`"auto"` or `"check_in"`) to the backend.
 8.  Backend validates that the QR token exists and is `active`, and resolves the student profile.
-9.  Backend verifies the event status is `published` or `ongoing`.
-10. Backend checks whether a check-in record already exists for `(event_id, student_id)`.
-11. Backend verifies the student's registration (if `registered`, eligible for normal check-in; if unregistered or on `waiting_list`/`cancelled` and `walk_in_allowed` is enabled, eligible as `walk_in`).
+9.  Backend lazily syncs expiration, verifies the event status is `published` or `ongoing`, and enforces `hasStarted() && !hasEnded()` in `Asia/Manila`.
+10. Backend checks whether a check-in record already exists for `(event_id, student_id)` (in `auto` mode, an existing checked-in record without `check_out_time` routes directly to the Check-Out Flow).
+11. Backend verifies the student's registration (if `registered`, eligible for normal check-in; if unregistered or on `waiting_list`/`cancelled` and `walk_in_allowed` is enabled and student matches audience targeting, eligible as `walk_in`).
 12. Backend determines attendance status: `present` or `late` (based on event start time + late grace period) for registered students, or `walk_in` for walk-in students.
-13. Within a database transaction, the backend creates (or updates to `walk_in`) the `event_registrations` record if walk-in, creates the `attendances` record, and logs the action in `activity_logs`.
-14. The backend returns the student's **profile photo, full name, student ID, and assigned attendance status (`present`, `late`, or `walk_in`)** to the mobile scanner.
+13. Within a database transaction, the backend creates (or updates to `walk_in`) the `event_registrations` record if walk-in, creates the `attendances` record (`auto_checked_out = false`), and logs the action in `activity_logs`.
+14. The backend returns the student's **profile photo, full name, student ID, `action: "checked_in"`, and assigned attendance status (`present`, `late`, or `walk_in`)** to the mobile scanner.
 15. The scanner displays the verification card (photo, full name, student ID, and status badge) so the organizer visually verifies the student's identity on the spot (and can invoke an audited correction via `ATT-011` if any discrepancy is found).
 16. The attendance dashboard updates in real time.
 
-## 10.2 Check-Out Flow
+## 10.2 Check-Out & Automatic Time-Out Flow
 
-The official atomic check-out flow (`POST /api/v1/events/{id}/attendance/scan` with `mode: "check_out"`) shall be:
+The official atomic check-out flow (`POST /api/v1/events/{id}/attendance/scan` with `mode: "auto"` [second scan] or `"check_out"`) shall be:
 
-1.  Organizer switches scanner to `check_out` mode.
-2.  Organizer scans the student's permanent QR.
-3.  Backend validates the active QR token, identifies the student, and verifies an existing check-in record without a prior `check_out_time`.
-4.  Backend records `check_out_time` on the attendance record and logs the check-out in `activity_logs`.
-5.  Scanner displays the student's **profile photo, full name, student ID, and check-out confirmation** for visual identity verification by the organizer.
+1.  Organizer scans the student's permanent QR in `auto` (default) or `check_out` mode while the event is active (`hasStarted() && !hasEnded()`).
+2.  Backend validates the active QR token, identifies the student, and verifies an existing check-in record (`check_in_time IS NOT NULL`) without a prior `check_out_time` (if already checked out, returns `409 ERR_ALREADY_CHECKED_OUT`; if no check-in exists, returns `422 ERR_NO_CHECK_IN_RECORD`).
+3.  Backend records `check_out_time` with `auto_checked_out = false` on the attendance record and logs `attendance_check_out` in `activity_logs`.
+4.  Scanner displays the student's **profile photo, full name, student ID, and check-out confirmation** for visual identity verification by the organizer.
+5.  If a checked-in attendee does not check out before the event's scheduled `end_time`, `attendance:auto-checkout` (`AttendanceTimeoutService`) and lazy convergence (`Event::syncExpiredEvents()` / `checkAndTransitionStatus()`) finalize the event as `completed` and set `check_out_time` to the scheduled end time with `auto_checked_out = true` (leaving manual check-outs and `absent` records untouched).
 
 The backend shall be the authority for deciding whether an attendance
 record is valid.
@@ -1304,8 +1321,9 @@ framework support table `personal_access_tokens`):
     registration records with `status` (`registered`, `waiting_list`,
     `cancelled`, `walk_in`) and `waiting_list_position`.
 8.  **Attendances (`attendances`)** — Event attendance records with
-    `check_in_time`, `check_out_time`, `status` (`present`, `absent`,
-    `late`, `excused`, `walk_in`), and `scanner_id`.
+    `check_in_time`, `check_out_time`, `auto_checked_out` (`boolean`
+    default `false`), `status` (`present`, `absent`, `late`, `excused`,
+    `walk_in`), and `scanner_id`.
 9.  **Attendance Corrections (`attendance_corrections`)** — Audit trail
     of manual attendance status changes (`attendance_id`, `corrected_by`,
     `original_status`, `new_status`, `reason`).
@@ -1436,16 +1454,16 @@ The exact endpoint names are specified in `REST_API_Specification.md` and
 
 ### QR
 
--   Get permanent student QR (`my-qr`)
--   Reissue QR (student self-service, auto-revokes prior QR)
--   Admin QR history inspection and revocation/reissue (`admin`)
+-   Get permanent student QR (`GET /api/v1/student/qr`)
+-   Reissue QR (`POST /api/v1/student/qr/reissue` — student self-service, auto-revokes prior QR)
+-   Admin QR history inspection and forced reissue (`GET /api/v1/admin/students/{id}/qr`, `POST /api/v1/admin/students/{id}/qr/reissue`)
 
 ### Attendance
 
--   Atomic QR scan (`POST /api/v1/events/{id}/attendance/scan` with `mode: check_in | check_out`)
--   Live event attendance summary and attendee list
--   View student's own attendance history (`GET /api/v1/my-attendances`)
--   Manual attendance record correction with mandatory reason (`ATT-011`)
+-   Atomic QR scan (`POST /api/v1/events/{id}/attendance/scan` with `mode: auto | check_in | check_out`, default `auto`)
+-   Live event attendance summary and attendee list (`GET /api/v1/events/{id}/attendance`)
+-   View student's own attendance history (`GET /api/v1/student/attendance-history`)
+-   Manual attendance record correction with mandatory reason (`PUT /api/v1/attendance/{id}/correct`, `ATT-011`)
 
 ### Notifications
 
@@ -2038,8 +2056,14 @@ decided as follows:
 -   **Late Handling:** Automatically marked `late` when a registered student's
     check-in scan occurs after event start time plus configurable grace period
     (default 15 minutes).
--   **Check-In & Check-Out:** Supports two scans per event (check-in and
-    check-out timestamping).
+-   **Check-In, Check-Out & Automatic Time-Out:** Supports Option C
+    QR scanning (`auto` default, `check_in`, `check_out`) within the event
+    schedule (`hasStarted() && !hasEnded()` in `Asia/Manila`), recording
+    manual check-outs (`auto_checked_out = false`) and automatically
+    checking out forgotten check-outs at event end (`auto_checked_out = true`)
+    via `attendance:auto-checkout` (`AttendanceTimeoutService`) and lazy
+    convergence on reads/exports. Reports distinguish `Manual`,
+    `Automatic (Event Ended)`, and `Not Checked Out`.
 -   **Manual Corrections:** Allowed by Administrator and the event's owning
     Event Organizer/Staff; requires a mandatory `reason` and is logged in both
     `attendance_corrections` and `activity_logs` with `original_status`,

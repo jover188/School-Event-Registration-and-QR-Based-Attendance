@@ -2,6 +2,7 @@
 
 namespace App\Exports;
 
+use App\Http\Controllers\Api\V1\ReportController;
 use App\Models\Attendance;
 use App\Models\Event;
 use App\Models\EventRegistration;
@@ -27,7 +28,10 @@ class EventAttendanceExport implements
 
     public function __construct(
         protected Event $event,
-        protected string $generatedBy
+        protected string $generatedBy,
+        protected ?string $department = null,
+        protected ?string $yearLevel = null,
+        protected ?string $status = null
     ) {}
 
     public function title(): string
@@ -37,22 +41,36 @@ class EventAttendanceExport implements
 
     public function collection(): Collection
     {
-        $attendances = Attendance::with('student')
+        $attQuery = Attendance::with('student')
             ->where('event_id', $this->event->id)
-            ->orderBy('check_in_time', 'asc')
-            ->get();
+            ->when($this->department, fn ($q) => $q->whereHas('student', fn ($sq) => $sq->where('department', $this->department)))
+            ->when($this->yearLevel, fn ($q) => $q->whereHas('student', fn ($sq) => $sq->where('year_level', $this->yearLevel)))
+            ->orderBy('check_in_time', 'asc');
+
+        if ($this->status) {
+            $attQuery->where('status', $this->status);
+        }
+
+        $attendances = $attQuery->get();
+
+        if ($this->status && $this->status !== 'absent') {
+            return $attendances;
+        }
 
         $absentees = EventRegistration::with('student')
             ->where('event_id', $this->event->id)
             ->where('status', 'registered')
             ->whereDoesntHave('attendance')
+            ->when($this->department, fn ($q) => $q->whereHas('student', fn ($sq) => $sq->where('department', $this->department)))
+            ->when($this->yearLevel, fn ($q) => $q->whereHas('student', fn ($sq) => $sq->where('year_level', $this->yearLevel)))
             ->get()
             ->map(function ($reg) {
                 return (object) [
-                    'student'        => $reg->student,
-                    'status'         => 'absent',
-                    'check_in_time'  => null,
-                    'check_out_time' => null,
+                    'student'          => $reg->student,
+                    'status'           => 'absent',
+                    'check_in_time'    => null,
+                    'check_out_time'   => null,
+                    'auto_checked_out' => false,
                 ];
             });
 
@@ -71,6 +89,7 @@ class EventAttendanceExport implements
             'Status',
             'Check-In Time',
             'Check-Out Time',
+            'Check-Out Type',
         ];
     }
 
@@ -88,6 +107,7 @@ class EventAttendanceExport implements
             strtoupper($att->status),
             $att->check_in_time?->format('Y-m-d H:i:s') ?? '—',
             $att->check_out_time?->format('Y-m-d H:i:s') ?? 'N/A',
+            ReportController::resolveCheckoutLabel($att),
         ];
     }
 

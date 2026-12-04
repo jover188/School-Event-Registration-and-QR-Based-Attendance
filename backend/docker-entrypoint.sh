@@ -37,7 +37,7 @@ fi
 # Run database migrations if requested
 if [ "$RUN_MIGRATIONS" = "true" ] || [ "$RUN_MIGRATIONS" = "1" ]; then
     echo "Running database migrations..."
-    php artisan migrate --force || echo "Warning: Migration failed or database not reachable yet."
+    php artisan migrate --force
 fi
 
 # Run database seeder if requested

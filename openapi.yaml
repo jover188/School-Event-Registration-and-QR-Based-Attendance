@@ -316,7 +316,6 @@ components:
       type: object
       required:
         - qr_token
-        - mode
       properties:
         qr_token:
           type: string
@@ -326,8 +325,10 @@ components:
           example: "a1f8c3d9e2b4056789abcdef0123456789abcdef0123456789abcdef01234567"
         mode:
           type: string
-          enum: [check_in, check_out]
-          example: "check_in"
+          enum: [auto, check_in, check_out]
+          default: auto
+          description: "Scan mode: 'auto' (default) checks in on first scan and checks out on second scan; 'check_in' or 'check_out' forces that action."
+          example: "auto"
 
     ScanResponseData:
       type: object
@@ -339,6 +340,10 @@ components:
           type: string
           enum: [check_in, check_out]
           example: "check_in"
+        action:
+          type: string
+          enum: [checked_in, checked_out]
+          example: "checked_in"
         status:
           type: string
           enum: [present, late, walk_in]
@@ -346,11 +351,14 @@ components:
         check_in_time:
           type: string
           format: date-time
-          example: "2026-10-25T09:05:22Z"
+          example: "2026-10-25T09:05:22+08:00"
         check_out_time:
           type: string
           format: date-time
           nullable: true
+        auto_checked_out:
+          type: boolean
+          example: false
         student:
           type: object
           properties:
@@ -1082,8 +1090,8 @@ paths:
     post:
       security:
         - SanctumBearerAuth: []
-      summary: Scan QR Code (Attendance Check-In / Check-Out)
-      description: Evaluates QR token, checks start time against grace period for late detection, returns student verification photo and name.
+      summary: Scan QR Code (Option C Auto Check-In / Check-Out)
+      description: Evaluates QR token, enforces event schedule window (hasStarted && !hasEnded in Asia/Manila), checks start time against grace period for late detection, handles check-in or check-out (auto mode default), and returns student verification photo and name.
       parameters:
         - name: id
           in: path
@@ -1098,7 +1106,7 @@ paths:
               $ref: '#/components/schemas/ScanRequest'
       responses:
         '200':
-          description: Attendance recorded; photo & status returned for visual check
+          description: Attendance recorded (checked_in or checked_out); photo & status returned for visual check
           content:
             application/json:
               schema:
@@ -1111,18 +1119,18 @@ paths:
                   data:
                     $ref: '#/components/schemas/ScanResponseData'
         '403':
-          description: Student not registered and walk-in attendance disallowed
+          description: Forbidden (ERR_FORBIDDEN, ERR_WALK_IN_NOT_ALLOWED, or ERR_AUDIENCE_INELIGIBLE)
         '409':
-          description: Duplicate scan for check-in or check-out
+          description: Conflict (ERR_DUPLICATE_CHECK_IN or ERR_ALREADY_CHECKED_OUT)
         '422':
-          description: Invalid or revoked QR token
+          description: Unprocessable (ERR_QR_INVALID_OR_REVOKED, ERR_EVENT_NOT_STARTED, ERR_EVENT_NOT_ACTIVE, or ERR_NO_CHECK_IN_RECORD)
 
   /events/{id}/attendance:
     get:
       security:
         - SanctumBearerAuth: []
       summary: Live Event Attendance List & Summary
-      description: Returns paginated attendance records and real-time summary counts for an event (Organizer/Admin/Management).
+      description: Lazily syncs expired event status/auto-checkout and returns paginated attendance records, summary counts (including checked_out, auto_checked_out, never_checked_in_count), and never_checked_in registered students (Organizer/Admin/Management).
       parameters:
         - name: id
           in: path
@@ -1148,7 +1156,44 @@ paths:
             type: integer
       responses:
         '200':
-          description: Live attendance records and summary counts returned
+          description: Live attendance records, summary counts, and never_checked_in list returned
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: array
+                    items:
+                      type: object
+                  summary:
+                    type: object
+                    properties:
+                      total_checked_in:
+                        type: integer
+                      present:
+                        type: integer
+                      late:
+                        type: integer
+                      walk_in:
+                        type: integer
+                      excused:
+                        type: integer
+                      checked_out:
+                        type: integer
+                      auto_checked_out:
+                        type: integer
+                      never_checked_in_count:
+                        type: integer
+                  never_checked_in:
+                    type: array
+                    items:
+                      type: object
+                  meta:
+                    $ref: '#/components/schemas/PaginatedMeta'
 
   /attendance/{id}/correct:
     put:
@@ -1220,7 +1265,7 @@ paths:
       security:
         - SanctumBearerAuth: []
       summary: Student Personal Attendance History
-      description: Returns paginated attendance history across events for the authenticated student.
+      description: Lazily syncs expired events and returns paginated attendance history across events for the authenticated student, including auto_checked_out flags.
       parameters:
         - name: page
           in: query
@@ -1242,7 +1287,7 @@ paths:
       security:
         - SanctumBearerAuth: []
       summary: Event Attendance Report (JSON)
-      description: Attendance list per event (Admin, Organizer, Management).
+      description: Lazily finalizes expired events and returns attendance list per event with auto_checked_out, checkout_source ('automatic' | 'manual' | null), and check-out summary counts (Admin, Organizer [own events], Management).
       parameters:
         - name: id
           in: path
@@ -1258,7 +1303,7 @@ paths:
       security:
         - SanctumBearerAuth: []
       summary: Student Attendance History Report (JSON)
-      description: Attendance history across all events for a specific student (Admin, Organizer, Management).
+      description: Lazily syncs expired events and returns attendance history across all events for a specific student, excluding absent/non-checked-in records from total_events_attended and exposing auto_checked_out and checkout_source (Admin, Management).
       parameters:
         - name: student_id
           in: path
@@ -1316,7 +1361,7 @@ paths:
       security:
         - SanctumBearerAuth: []
       summary: Walk-In Report (JSON)
-      description: List of students who attended an event as walk-in attendees (Admin, Organizer, Management).
+      description: Lazily finalizes expired events and returns walk-in attendees with auto_checked_out, checkout_source, and check-out summary counts (Admin, Organizer [own events], Management).
       parameters:
         - name: id
           in: path
@@ -1342,7 +1387,7 @@ paths:
       security:
         - SanctumBearerAuth: []
       summary: Export Reports
-      description: Generates and streams PDF, CSV, or Excel binary reports.
+      description: Lazily syncs expired events and streams PDF, CSV, or Excel binary reports. Event attendance, student history, and walk-in exports include Check-Out Time and Check-Out Type (Manual, Automatic (Event Ended), Not Checked Out, or —).
       parameters:
         - name: report_type
           in: query

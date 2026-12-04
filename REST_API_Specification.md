@@ -502,25 +502,29 @@ Every JSON response conforms to a consistent structure.
 - **Method & Route:** `POST /events/{id}/attendance/scan`
 - **Access:** `organizer`, `administrator`
 - **Throttle:** 60 scans per minute per organizer
+- **Schedule & Status Enforcement:** Event must be `published` or `ongoing`, and current server time (`Asia/Manila`) must satisfy `hasStarted() && !hasEnded()`. Early scans before `start_time` return `422 ERR_EVENT_NOT_STARTED`; scans at/after `end_time` trigger event expiration (`completed` + automatic check-out) and return `422 ERR_EVENT_NOT_ACTIVE`.
 - **Request Body:**
 ```json
 {
   "qr_token": "a1f8c3d9e2b4056789abcdef0123456789abcdef0123456789abcdef01234567",
-  "mode": "check_in" // or "check_out"
+  "mode": "auto" // optional: "auto" (default), "check_in", or "check_out"
 }
 ```
+*(In `auto` mode, the first scan performs check-in; a subsequent scan while checked in and not yet checked out performs check-out; any further scan returns `409 ERR_ALREADY_CHECKED_OUT`.)*
 
 - **Response `200 OK` (Check-In Success — Present):**
 ```json
 {
   "success": true,
-  "message": "Check-in recorded as PRESENT for Juan Dela Cruz.",
+  "message": "Checked in successfully as PRESENT for Juan Dela Cruz.",
   "data": {
     "attendance_id": 905,
     "mode": "check_in",
+    "action": "checked_in",
     "status": "present",
-    "check_in_time": "2026-10-25T09:05:22Z",
+    "check_in_time": "2026-10-25T09:05:22+08:00",
     "check_out_time": null,
+    "auto_checked_out": false,
     "student": {
       "id": 88,
       "student_id_number": "20260001",
@@ -539,13 +543,15 @@ Every JSON response conforms to a consistent structure.
 ```json
 {
   "success": true,
-  "message": "Check-in recorded as LATE for Juan Dela Cruz. (Exceeded 15-minute grace period).",
+  "message": "Checked in successfully as LATE for Juan Dela Cruz. (Exceeded 15-minute grace period).",
   "data": {
     "attendance_id": 906,
     "mode": "check_in",
+    "action": "checked_in",
     "status": "late",
-    "check_in_time": "2026-10-25T09:22:15Z",
+    "check_in_time": "2026-10-25T09:22:15+08:00",
     "check_out_time": null,
+    "auto_checked_out": false,
     "student": { ... }
   }
 }
@@ -555,13 +561,15 @@ Every JSON response conforms to a consistent structure.
 ```json
 {
   "success": true,
-  "message": "Check-in recorded as WALK_IN for Juan Dela Cruz. (Walk-in attendee).",
+  "message": "Checked in successfully as WALK_IN for Juan Dela Cruz. (Walk-in attendee).",
   "data": {
     "attendance_id": 907,
     "mode": "check_in",
+    "action": "checked_in",
     "status": "walk_in",
-    "check_in_time": "2026-10-25T09:12:00Z",
+    "check_in_time": "2026-10-25T09:12:00+08:00",
     "check_out_time": null,
+    "auto_checked_out": false,
     "student": { ... }
   }
 }
@@ -571,21 +579,32 @@ Every JSON response conforms to a consistent structure.
 ```json
 {
   "success": true,
-  "message": "Check-out successfully recorded for Juan Dela Cruz.",
+  "message": "Checked out successfully for Juan Dela Cruz.",
   "data": {
     "attendance_id": 905,
     "mode": "check_out",
-    "check_in_time": "2026-10-25T09:05:22Z",
-    "check_out_time": "2026-10-25T16:02:10Z",
+    "action": "checked_out",
+    "status": "present",
+    "check_in_time": "2026-10-25T09:05:22+08:00",
+    "check_out_time": "2026-10-25T16:02:10+08:00",
+    "auto_checked_out": false,
     "student": { ... }
   }
 }
 ```
 
 - **Error Responses:**
-  - `409 Conflict`: Check-in or check-out already recorded for this event.
-  - `403 Forbidden`: Student not registered and walk-in attendance is disabled.
-  - `422 Unprocessable`: QR code invalid/revoked, event not active, or no check-in record on check-out.
+  - `409 Conflict`:
+    - `ERR_DUPLICATE_CHECK_IN`: Student already checked in (when `mode: "check_in"`).
+    - `ERR_ALREADY_CHECKED_OUT`: Student already checked out (manual or automatic) for this event.
+  - `403 Forbidden`:
+    - `ERR_WALK_IN_NOT_ALLOWED`: Student not registered and walk-in attendance is disabled.
+    - `ERR_AUDIENCE_INELIGIBLE`: Student does not match event audience targeting rules.
+  - `422 Unprocessable`:
+    - `ERR_QR_INVALID_OR_REVOKED`: QR code is invalid, inactive, or revoked.
+    - `ERR_EVENT_NOT_STARTED`: Current time is before event `start_time`.
+    - `ERR_EVENT_NOT_ACTIVE`: Event is not `published`/`ongoing` or has already ended.
+    - `ERR_NO_CHECK_IN_RECORD`: Check-out attempted without an existing check-in record.
 
 ---
 
@@ -593,7 +612,7 @@ Every JSON response conforms to a consistent structure.
 - **Method & Route:** `GET /events/{id}/attendance`
 - **Access:** `organizer`, `administrator`, `management`
 - **Query Params:** `status=present|late|walk_in|excused|absent`, `search` (student name or ID), `page`, `per_page`
-- **Description:** Returns a paginated list of attendance records for the event along with real-time summary counts (`total_checked_in`, `present`, `late`, `walk_in`, `excused`).
+- **Description:** Runs lazy event expiration/auto-checkout convergence (`$event->checkAndTransitionStatus()`) and returns paginated attendance records, real-time summary counts (including `checked_out`, `auto_checked_out`, and `never_checked_in_count`), and the list of `never_checked_in` registered students.
 - **Response `200 OK`:**
 ```json
 {
@@ -604,8 +623,20 @@ Every JSON response conforms to a consistent structure.
     "present": 105,
     "late": 10,
     "walk_in": 4,
-    "excused": 1
+    "excused": 1,
+    "checked_out": 115,
+    "auto_checked_out": 20,
+    "never_checked_in_count": 5
   },
+  "never_checked_in": [
+    {
+      "registration_id": 402,
+      "student_id": 91,
+      "registered_at": "2026-10-12T08:30:00+08:00",
+      "status": "never_checked_in",
+      "student": { ... }
+    }
+  ],
   "meta": {
     "current_page": 1,
     "last_page": 5,
@@ -650,29 +681,32 @@ Every JSON response conforms to a consistent structure.
 - **Method & Route:** `GET /student/attendance-history`
 - **Access:** `student`
 - **Query Params:** `page`, `per_page`
-- **Description:** Returns a paginated list of the authenticated student's attendance history across all events.
-- **Response `200 OK`:** Paginated attendance records with associated event details.
+- **Description:** Runs `Event::syncExpiredEvents()` and returns a paginated list of the authenticated student's attendance history across all events, including `check_in_time`, `check_out_time`, and `auto_checked_out` (`boolean`).
+- **Response `200 OK`:** Paginated attendance records with associated event details and `auto_checked_out` indicator.
 
 ---
 
 # 7. Reports & Export Endpoints
 
 ### 7.1 Report Data Endpoints (JSON)
+All report endpoints lazily synchronize expired events (`checkAndTransitionStatus()` / `Event::syncExpiredEvents()`) before aggregating data so missed scheduler runs still reflect completed statuses and automatic check-outs.
+
 | Endpoint | Access | Description |
 |---|---|---|
-| `GET /reports/event-attendance/{id}` | `administrator`, `organizer`, `management` | Attendance list per event (Present, Absent, Late, Walk-in, Excused) with optional `status`, `department`, `year_level` filters |
-| `GET /reports/student-history/{student_id}` | `administrator`, `organizer`, `management` | Attendance history across all events for a student with optional `date_from`, `date_to`, `status` filters |
-| `GET /reports/registration-summary/{id}` | `administrator`, `organizer`, `management` | Registration turnout and waiting list breakdown with optional `department`, `year_level` filters |
+| `GET /reports/event-attendance/{id}` | `administrator`, `organizer` (own events), `management` | Attendance list per event (Present, Absent, Late, Walk-in, Excused) with optional `status`, `department`, `year_level` filters. Rows expose `auto_checked_out` (`boolean`) and `checkout_source` (`'automatic' \| 'manual' \| null`), plus summary counts (`checked_out_count`, `auto_checked_out_count`, `manual_checked_out_count`, `not_checked_out_count`). |
+| `GET /reports/student-history/{student_id}` | `administrator`, `management` | Attendance history across all events for a student with optional `date_from`, `date_to`, `status` filters. Excludes `absent` / non-checked-in records from `total_events_attended`, exposes `auto_checked_out` and `checkout_source` per row, and returns `checked_out_count`, `auto_checked_out_count`, `manual_checked_out_count`. |
+| `GET /reports/registration-summary/{id}` | `administrator`, `organizer` (own events), `management` | Registration turnout and waiting list breakdown with optional `department`, `year_level` filters |
 | `GET /reports/participation-summary` | `administrator`, `organizer`, `management` | Institutional participation and attendance percentages with optional `date_from`, `date_to`, `department`, `year_level` filters |
-| `GET /reports/absentee/{id}` | `administrator`, `organizer`, `management` | Students registered who failed to check in with optional `department`, `year_level` filters |
-| `GET /reports/walk-in/{id}` | `administrator`, `organizer`, `management` | Students who attended as walk-in attendees with optional `department`, `year_level` filters |
-| `GET /reports/organizer-summary` | `administrator`, `organizer`, `management` | Summary of events created and managed per organizer with optional `date_from`, `date_to` filters |
+| `GET /reports/absentee/{id}` | `administrator`, `organizer` (own events), `management` | Students registered who failed to check in with optional `department`, `year_level` filters |
+| `GET /reports/walk-in/{id}` | `administrator`, `organizer` (own events), `management` | Students who attended as walk-in attendees with optional `department`, `year_level` filters. Rows expose `auto_checked_out` and `checkout_source`, plus `checked_out_count`, `auto_checked_out_count`, `manual_checked_out_count`. |
+| `GET /reports/organizer-summary` | `administrator`, `organizer` (self-scoped), `management` | Summary of events created and managed per organizer with optional `date_from`, `date_to` filters |
 
 ---
 
 ### 7.2 Report File Export
 - **Method & Route:** `GET /reports/export`
-- **Access:** `administrator`, `organizer`, `management`
+- **Access:** `administrator`, `organizer` (own events; `student_history` restricted to `administrator`/`management`), `management`
+- **Check-Out Distinction in Exports:** `event_attendance`, `student_history`, and `walk_in` exports (CSV, XLSX, and PDF) include both `Check-Out Time` and `Check-Out Type` (`Automatic (Event Ended)` when `auto_checked_out = true`, `Manual` when manually checked out, `Not Checked Out` when checked in without check-out, or `—` when absent/never checked in).
 - **Query Parameters:**
   | Param | Type | Required | Values |
   |---|---|---|---|

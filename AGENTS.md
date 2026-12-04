@@ -52,16 +52,20 @@ Whenever an API route, request/response field, status enum, or database column c
 5. **Event Lifecycle & Approval Governance:**
    - Valid `events.status` values: `draft`, `pending_approval`, `published`, `ongoing`, `completed`, `cancelled`.
    - Organizers create events in `draft` status and submit them (`pending_approval`). Only an `administrator` can approve publishing (`published`) or approve cancellation (`cancelled`).
-   - QR attendance scanning is only allowed when an event is `published` or `ongoing`.
+   - Approved events remain in `published` status until end time so registration windows stay independent of event start, and transition to `completed` once `end_time` passes.
+   - QR attendance scanning is only allowed when an event is `published` or `ongoing` AND `hasStarted() && !hasEnded()` in `Asia/Manila`; early scans before `start_time` are rejected with `ERR_EVENT_NOT_STARTED`, and scans at/after `end_time` trigger expiration and return `ERR_EVENT_NOT_ACTIVE`.
 
 6. **Capacity, Waiting List & Walk-In Rules:**
    - Valid `event_registrations.status` values: `registered`, `waiting_list`, `cancelled`, `walk_in`.
-   - `(event_id, student_id)` is unique in `event_registrations`. Re-registering after cancellation or scanning in as a walk-in when on the waiting list must **update** the existing row rather than inserting a duplicate.
+   - `(event_id, student_id)` is unique in `event_registrations`. Re-registering after cancellation or scanning in as a walk-in when on the waiting list must **update** the existing row rather than inserting a duplicate (and decrement subsequent `waiting_list_position` values).
+   - Walk-in check-ins require `walk_in_allowed = true` and `Event::isStudentEligible($student)` to pass.
    - When a `registered` student cancels before event start, the lowest `waiting_list_position` entry for that event is automatically promoted to `registered` inside a `DB::transaction()`, and remaining waiting list positions are decremented.
 
-7. **Attendance Status, Late Detection & Corrections:**
+7. **Attendance Status, Late Detection, Option C Check-In/Out & Auto Time-Out:**
    - Valid `attendances.status` values: `present`, `absent`, `late`, `excused`, `walk_in`.
-   - Check-in after `event_date + start_time + late_grace_period_minutes` is automatically marked `late` (for pre-registered students) or `walk_in` (for unregistered walk-in students when `walk_in_allowed = true`).
+   - Option C QR scanning (`POST /api/v1/events/{id}/attendance/scan`) accepts `mode` in `['auto', 'check_in', 'check_out']` (default `'auto'`). In `'auto'` mode, the first scan checks the student in (`present`, `late`, or `walk_in`) and a subsequent scan while checked in and not yet checked out records manual check-out (`auto_checked_out = false`); further scans return `409 ERR_ALREADY_CHECKED_OUT`.
+   - Check-in after `event_date + start_time + late_grace_period_minutes` is automatically marked `late` (for pre-registered students) or `walk_in` (for eligible unregistered/waitlisted/cancelled students when `walk_in_allowed = true`).
+   - Automatic time-out runs on event end via `attendance:auto-checkout` (`AttendanceTimeoutService`) and lazy convergence (`Event::syncExpiredEvents()` / `Event::checkAndTransitionStatus()` on event, attendance, and report reads/exports), setting `check_out_time` to the event's scheduled end time and `auto_checked_out = true` **only** where `check_in_time IS NOT NULL AND check_out_time IS NULL AND status != 'absent'` (preserving manual check-outs and leaving absent records unchecked-out).
    - Manual attendance corrections (`PUT /api/v1/attendance/{id}/correct`) require a mandatory `reason` and must record entries in **both** `attendance_corrections` and `activity_logs`.
 
 8. **Notifications & 30-Day Retention:**

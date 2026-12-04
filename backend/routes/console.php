@@ -37,16 +37,22 @@ Schedule::call(function () {
     EventNotificationService::sendEndNotifications();
 })->everyFiveMinutes()->name('event-end-notification')->withoutOverlapping();
 
-// ── 3. Auto-transition ongoing events & auto-close events past their end_time ─
-//    Runs every 5 minutes. Marks published events as 'ongoing' when start_time
-//    has been reached today, and marks published/ongoing events as 'completed'
-//    once their end_time has passed.
+// ── 3. Auto-close expired events & auto-checkout forgotten check-outs ─────────
+//    Approved events remain in 'published' status until their scheduled end_time
+//    so student registration windows stay independent of event start; QR scanning
+//    enforces `hasStarted() && !hasEnded()` directly in Asia/Manila.
+//    Runs every 5 minutes for the legacy auto-close-events hook and every minute
+//    via `attendance:auto-checkout` so expired ('published'/'ongoing') events
+//    are closed as 'completed' and checked-in attendees without a manual
+//    check-out are automatically checked out at the event's scheduled end_time.
 Schedule::call(function () {
     $closedCount = Event::syncExpiredEvents();
     if ($closedCount > 0) {
         Log::info("[Scheduler] auto-close-events: {$closedCount} expired event(s) auto-closed as completed.");
     }
 })->everyFiveMinutes()->name('auto-close-events')->withoutOverlapping();
+
+Schedule::command('attendance:auto-checkout')->everyMinute()->withoutOverlapping();
 
 // ── 4. Purge old notifications (30-day retention) ────────────────────────────
 //    Runs at midnight daily. Deletes notifications older than 30 days.

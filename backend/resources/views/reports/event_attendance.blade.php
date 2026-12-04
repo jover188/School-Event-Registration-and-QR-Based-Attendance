@@ -49,7 +49,7 @@
         <tr>
             <td style="background:#e8f5e9; border-radius:6px; padding:10px; text-align:center; width:20%;">
                 <div style="font-size:20px; font-weight:bold; color:#2e7d32;">{{ $totalAttendees }}</div>
-                <div style="font-size:9px; color:#555; margin-top:2px;">Total Records</div>
+                <div style="font-size:9px; color:#555; margin-top:2px;">Total Attended</div>
             </td>
             <td style="background:#e8eaf6; border-radius:6px; padding:10px; text-align:center; width:20%;">
                 <div style="font-size:20px; font-weight:bold; color:#1a237e;">{{ $presentCount }}</div>
@@ -69,6 +69,11 @@
             </td>
         </tr>
     </table>
+    <p style="font-size:9px; color:#555; margin-top:8px; padding-left:6px;">
+        <strong>Check-Out Breakdown:</strong>
+        Checked Out: {{ $checkedOutCount ?? 0 }}
+        (Manual: {{ $manualCheckedOutCount ?? 0 }}, Automatic: {{ $autoCheckedOutCount ?? 0 }})
+    </p>
 </div>
 
 <table class="data-table">
@@ -82,6 +87,7 @@
             <th>Status</th>
             <th>Check-In</th>
             <th>Check-Out</th>
+            <th>Check-Out Type</th>
         </tr>
     </thead>
     <tbody>
@@ -97,9 +103,10 @@
             </td>
             <td>{{ $att->check_in_time ? \Carbon\Carbon::parse($att->check_in_time)->format('h:i A') : '—' }}</td>
             <td>{{ $att->check_out_time ? \Carbon\Carbon::parse($att->check_out_time)->format('h:i A') : 'N/A' }}</td>
+            <td>{{ \App\Http\Controllers\Api\V1\ReportController::resolveCheckoutLabel($att) }}</td>
         </tr>
         @empty
-        <tr><td colspan="8" style="text-align:center; padding:20px; color:#888;">No attendance records found.</td></tr>
+        <tr><td colspan="9" style="text-align:center; padding:20px; color:#888;">No attendance records found.</td></tr>
         @endforelse
     </tbody>
 </table>

@@ -7,6 +7,7 @@ use App\Models\Role;
 use App\Models\Student;
 use App\Models\StudentQR;
 use App\Models\User;
+use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -18,6 +19,12 @@ class SchoolAttendanceWorkflowTest extends TestCase
     {
         parent::setUp();
         $this->seed();
+    }
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+        parent::tearDown();
     }
 
     private function requestAs(string $token, string $method, string $uri, array $data = [])
@@ -101,6 +108,9 @@ class SchoolAttendanceWorkflowTest extends TestCase
 
     public function test_full_attendance_checkin_and_checkout_workflow(): void
     {
+        // Freeze time inside an active 08:00-17:00 event window so test is clock-independent
+        Carbon::setTestNow(Carbon::today()->setTime(10, 0, 0));
+
         // 1. Organizer Login
         $orgLogin = $this->postJson('/api/v1/auth/login', [
             'login' => 'organizer@school.edu',
@@ -295,6 +305,9 @@ class SchoolAttendanceWorkflowTest extends TestCase
 
     public function test_walk_in_from_waiting_list_resequences_remaining_positions(): void
     {
+        // Freeze time inside an active 08:00-17:00 event window so test is clock-independent
+        Carbon::setTestNow(Carbon::today()->setTime(10, 0, 0));
+
         $organizer = User::where('role_id', 2)->first();
         $event = Event::create([
             'organizer_id' => $organizer->id,

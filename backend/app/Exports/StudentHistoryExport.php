@@ -2,6 +2,7 @@
 
 namespace App\Exports;
 
+use App\Http\Controllers\Api\V1\ReportController;
 use App\Models\Attendance;
 use App\Models\Student;
 use Maatwebsite\Excel\Concerns\FromCollection;
@@ -25,7 +26,10 @@ class StudentHistoryExport implements
 
     public function __construct(
         protected Student $student,
-        protected string $generatedBy
+        protected string $generatedBy,
+        protected ?string $dateFrom = null,
+        protected ?string $dateTo = null,
+        protected ?string $status = null
     ) {}
 
     public function title(): string
@@ -37,6 +41,9 @@ class StudentHistoryExport implements
     {
         return Attendance::with('event')
             ->where('student_id', $this->student->id)
+            ->when($this->status, fn ($q) => $q->where('status', $this->status))
+            ->when($this->dateFrom, fn ($q) => $q->whereHas('event', fn ($eq) => $eq->where('event_date', '>=', $this->dateFrom)))
+            ->when($this->dateTo, fn ($q) => $q->whereHas('event', fn ($eq) => $eq->where('event_date', '<=', $this->dateTo)))
             ->orderBy('check_in_time', 'desc')
             ->get();
     }
@@ -51,6 +58,7 @@ class StudentHistoryExport implements
             'Status',
             'Check-In Time',
             'Check-Out Time',
+            'Check-Out Type',
         ];
     }
 
@@ -66,6 +74,7 @@ class StudentHistoryExport implements
             strtoupper($att->status),
             $att->check_in_time?->format('Y-m-d H:i:s') ?? '—',
             $att->check_out_time?->format('Y-m-d H:i:s') ?? 'N/A',
+            ReportController::resolveCheckoutLabel($att),
         ];
     }
 

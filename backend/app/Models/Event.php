@@ -2,11 +2,13 @@
 
 namespace App\Models;
 
+use App\Services\AttendanceTimeoutService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
 
 class Event extends Model
 {
@@ -216,6 +218,20 @@ class Event extends Model
     }
 
     /**
+     * Check if this event has started based on scheduled start date and time.
+     */
+    public function hasStarted(?Carbon $now = null): bool
+    {
+        $start = $this->startDateTime();
+        if (!$start) {
+            return false;
+        }
+        $tz = config('app.timezone', 'Asia/Manila');
+        $current = $now ? $now->copy()->timezone($tz) : Carbon::now($tz);
+        return $current->greaterThanOrEqualTo($start);
+    }
+
+    /**
      * Check if this event has ended based on status or scheduled end date and time.
      */
     public function hasEnded(?Carbon $now = null): bool
@@ -277,37 +293,47 @@ class Event extends Model
     }
 
     /**
-     * Check and transition this instance's status if past end time or reaching start time.
+     * Check and transition this instance's status to 'completed' if past end time,
+     * and trigger idempotent automatic check-out for unchecked-out attendees.
      */
     public function checkAndTransitionStatus(?Carbon $now = null): string
     {
-        if (in_array($this->status, ['published', 'ongoing'], true) && $this->hasEnded($now)) {
-            $this->update(['status' => 'completed']);
-            $this->status = 'completed';
-        }
-        return $this->status;
+        $tz = config('app.timezone', 'Asia/Manila');
+        $current = $now ? $now->copy()->timezone($tz) : Carbon::now($tz);
+
+        return DB::transaction(function () use ($current) {
+            $lockedEvent = self::where('id', $this->id)->lockForUpdate()->first();
+            if (!$lockedEvent) {
+                return $this->status;
+            }
+
+            if (in_array($lockedEvent->status, ['published', 'ongoing'], true) && $lockedEvent->hasEnded($current)) {
+                $lockedEvent->update(['status' => 'completed']);
+                $lockedEvent->status = 'completed';
+            }
+
+            $scheduledEnd = $lockedEvent->endDateTime();
+            if (
+                in_array($lockedEvent->status, ['published', 'ongoing', 'completed'], true)
+                && $scheduledEnd
+                && $current->gte($scheduledEnd)
+            ) {
+                AttendanceTimeoutService::processEventAutoCheckout($lockedEvent, $current);
+            }
+
+            $this->status = $lockedEvent->status;
+
+            return $this->status;
+        });
     }
 
     /**
-     * Synchronize and transition expired events in the database to 'completed'.
+     * Synchronize expired events in the database to 'completed' and run
+     * automatic check-out for any overdue events.
      * Can be called from scheduler, API controllers, or on-demand.
      */
     public static function syncExpiredEvents(?Carbon $now = null): int
     {
-        $tz = config('app.timezone', 'Asia/Manila');
-        $current = $now ? $now->copy()->timezone($tz) : Carbon::now($tz);
-        $today = $current->toDateString();
-        $currentTime = $current->toTimeString();
-
-        // Mark published/ongoing events that have reached or passed their end time as 'completed'
-        return self::whereIn('status', ['published', 'ongoing'])
-            ->where(function ($q) use ($today, $currentTime) {
-                $q->whereDate('event_date', '<', $today)
-                  ->orWhere(function ($sub) use ($today, $currentTime) {
-                      $sub->whereDate('event_date', '=', $today)
-                          ->where('end_time', '<=', $currentTime);
-                  });
-            })
-            ->update(['status' => 'completed']);
+        return AttendanceTimeoutService::processExpiredEvents($now);
     }
 }

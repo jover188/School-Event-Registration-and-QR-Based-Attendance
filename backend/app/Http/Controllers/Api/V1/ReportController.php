@@ -27,6 +27,110 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 class ReportController extends Controller
 {
     /**
+     * Resolve machine-readable checkout source ('automatic' | 'manual' | null).
+     */
+    public static function resolveCheckoutSource(mixed $record): ?string
+    {
+        if (is_null($record)) {
+            return null;
+        }
+
+        $checkOutTime = is_array($record)
+            ? ($record['check_out_time'] ?? null)
+            : ($record->check_out_time ?? null);
+
+        if (empty($checkOutTime)) {
+            return null;
+        }
+
+        $autoCheckedOut = is_array($record)
+            ? (bool) ($record['auto_checked_out'] ?? false)
+            : (bool) ($record->auto_checked_out ?? false);
+
+        return $autoCheckedOut ? 'automatic' : 'manual';
+    }
+
+    /**
+     * Resolve human-readable Check-Out Type label for CSV, XLSX, and PDF exports.
+     */
+    public static function resolveCheckoutLabel(mixed $record): string
+    {
+        if (is_null($record)) {
+            return '—';
+        }
+
+        $checkOutTime = is_array($record)
+            ? ($record['check_out_time'] ?? null)
+            : ($record->check_out_time ?? null);
+
+        if (!empty($checkOutTime)) {
+            $autoCheckedOut = is_array($record)
+                ? (bool) ($record['auto_checked_out'] ?? false)
+                : (bool) ($record->auto_checked_out ?? false);
+
+            return $autoCheckedOut ? 'Automatic (Event Ended)' : 'Manual';
+        }
+
+        $checkInTime = is_array($record)
+            ? ($record['check_in_time'] ?? null)
+            : ($record->check_in_time ?? null);
+
+        return !empty($checkInTime) ? 'Not Checked Out' : '—';
+    }
+
+    /**
+     * Map an Attendance model to an array enriched with auto_checked_out & checkout_source.
+     */
+    private function formatAttendanceRow(Attendance $att): array
+    {
+        $row = $att->toArray();
+        $row['auto_checked_out'] = (bool) $att->auto_checked_out;
+        $row['checkout_source'] = self::resolveCheckoutSource($att);
+
+        return $row;
+    }
+
+    /**
+     * Scope a query to student department and/or year_level when provided.
+     */
+    private function applyStudentFilters($query, ?string $department, ?string $yearLevel)
+    {
+        return $query
+            ->when(!empty($department), fn ($q) => $q->whereHas('student', fn ($sq) => $sq->where('department', $department)))
+            ->when(!empty($yearLevel), fn ($q) => $q->whereHas('student', fn ($sq) => $sq->where('year_level', $yearLevel)));
+    }
+
+    /**
+     * Scope a query by an inclusive date column range.
+     */
+    private function applyDateRangeFilter($query, string $column, ?string $dateFrom, ?string $dateTo)
+    {
+        return $query
+            ->when(!empty($dateFrom), fn ($q) => $q->where($column, '>=', $dateFrom))
+            ->when(!empty($dateTo), fn ($q) => $q->where($column, '<=', $dateTo));
+    }
+
+    /**
+     * Build the filtered participation summary events query shared by JSON, CSV, and PDF.
+     */
+    private function participationEventsQuery(?string $dateFrom, ?string $dateTo, ?string $department, ?string $yearLevel)
+    {
+        $query = Event::whereIn('status', ['published', 'ongoing', 'completed']);
+        $this->applyDateRangeFilter($query, 'event_date', $dateFrom, $dateTo);
+
+        return $query->withCount([
+            'registrations as registered_count' => function ($q) use ($department, $yearLevel) {
+                $q->where('status', 'registered');
+                $this->applyStudentFilters($q, $department, $yearLevel);
+            },
+            'attendances as attended_count' => function ($q) use ($department, $yearLevel) {
+                $q->where('status', '!=', 'absent')->whereNotNull('check_in_time');
+                $this->applyStudentFilters($q, $department, $yearLevel);
+            },
+        ])->orderBy('event_date', 'desc');
+    }
+
+    /**
      * 1. Event Attendance Report (JSON)
      */
     public function eventAttendance(int $eventId, Request $request): JsonResponse
@@ -41,6 +145,8 @@ class ReportController extends Controller
                 'message' => 'You do not have permission to view reports for this event.',
             ], 403);
         }
+
+        $event->checkAndTransitionStatus();
 
         $attQuery = Attendance::with(['student', 'scanner:id,email'])
             ->where('event_id', $event->id)
@@ -74,6 +180,8 @@ class ReportController extends Controller
                 'event_registration_id' => $reg->id,
                 'check_in_time'         => null,
                 'check_out_time'        => null,
+                'auto_checked_out'      => false,
+                'checkout_source'       => null,
                 'status'                => 'absent',
                 'scanner_id'            => null,
                 'student'               => $reg->student,
@@ -81,13 +189,24 @@ class ReportController extends Controller
             ];
         });
 
-        $allRecords = $attendances->map(fn ($a) => $a->toArray())->concat($synthesizedAbsentees)->values();
+        $allRecords = $attendances->map(fn (Attendance $a) => $this->formatAttendanceRow($a))
+            ->concat($synthesizedAbsentees)
+            ->values();
 
         $presentCount = $allRecords->where('status', 'present')->count();
         $lateCount    = $allRecords->where('status', 'late')->count();
         $walkInCount  = $allRecords->where('status', 'walk_in')->count();
         $absentCount  = $allRecords->where('status', 'absent')->count();
         $excusedCount = $allRecords->where('status', 'excused')->count();
+
+        $checkedInRecords = $allRecords->filter(
+            fn ($r) => ($r['status'] ?? null) !== 'absent' && !empty($r['check_in_time'])
+        );
+        $checkedOutRecords = $checkedInRecords->filter(fn ($r) => !empty($r['check_out_time']));
+        $checkedOutCount = $checkedOutRecords->count();
+        $autoCheckedOutCount = $checkedOutRecords->where('auto_checked_out', true)->count();
+        $manualCheckedOutCount = $checkedOutRecords->where('auto_checked_out', false)->count();
+        $notCheckedOutCount = $checkedInRecords->filter(fn ($r) => empty($r['check_out_time']))->count();
 
         if ($request->filled('status')) {
             $statusFilter = $request->query('status');
@@ -99,20 +218,24 @@ class ReportController extends Controller
         ]);
 
         return response()->json([
-            'success'         => true,
-            'event'           => [
+            'success'                  => true,
+            'event'                    => [
                 'id'         => $event->id,
                 'title'      => $event->title,
                 'event_date' => $event->event_date->format('Y-m-d'),
                 'venue'      => $event->venue,
             ],
-            'total_attendees' => $presentCount + $lateCount + $walkInCount,
-            'present_count'   => $presentCount,
-            'late_count'      => $lateCount,
-            'walk_in_count'   => $walkInCount,
-            'absent_count'    => $absentCount,
-            'excused_count'   => $excusedCount,
-            'data'            => $allRecords,
+            'total_attendees'          => $checkedInRecords->count(),
+            'present_count'            => $presentCount,
+            'late_count'               => $lateCount,
+            'walk_in_count'            => $walkInCount,
+            'absent_count'             => $absentCount,
+            'excused_count'            => $excusedCount,
+            'checked_out_count'        => $checkedOutCount,
+            'auto_checked_out_count'   => $autoCheckedOutCount,
+            'manual_checked_out_count' => $manualCheckedOutCount,
+            'not_checked_out_count'    => $notCheckedOutCount,
+            'data'                     => $allRecords,
         ]);
     }
 
@@ -132,6 +255,8 @@ class ReportController extends Controller
             ], 403);
         }
 
+        Event::syncExpiredEvents();
+
         $query = Attendance::with('event')
             ->where('student_id', $student->id);
 
@@ -150,22 +275,28 @@ class ReportController extends Controller
         }
 
         $history = $query->orderBy('check_in_time', 'desc')->get();
+        $attendedRecords = $history->filter(fn (Attendance $att) => $att->status !== 'absent' && !is_null($att->check_in_time));
+        $checkedOutRecords = $attendedRecords->filter(fn (Attendance $att) => !is_null($att->check_out_time));
+        $formattedHistory = $history->map(fn (Attendance $att) => $this->formatAttendanceRow($att))->values();
 
         ActivityLog::log('report_viewed', 'reports', $student->id, [
             'type' => 'student_history',
         ]);
 
         return response()->json([
-            'success' => true,
-            'student' => [
+            'success'                  => true,
+            'student'                  => [
                 'id'                => $student->id,
                 'student_id_number' => $student->student_id_number,
                 'full_name'         => $student->full_name,
                 'course'            => $student->course,
                 'department'        => $student->department,
             ],
-            'total_events_attended' => $history->count(),
-            'data'                  => $history,
+            'total_events_attended'    => $attendedRecords->count(),
+            'checked_out_count'        => $checkedOutRecords->count(),
+            'auto_checked_out_count'   => $checkedOutRecords->filter(fn (Attendance $att) => (bool) $att->auto_checked_out)->count(),
+            'manual_checked_out_count' => $checkedOutRecords->filter(fn (Attendance $att) => !(bool) $att->auto_checked_out)->count(),
+            'data'                     => $formattedHistory,
         ]);
     }
 
@@ -184,6 +315,8 @@ class ReportController extends Controller
                 'message' => 'You do not have permission to view reports for this event.',
             ], 403);
         }
+
+        $event->checkAndTransitionStatus();
 
         $baseQuery = fn () => EventRegistration::where('event_id', $event->id)
             ->when($request->filled('department'), function ($q) use ($request) {
@@ -221,6 +354,8 @@ class ReportController extends Controller
      */
     public function participationSummary(Request $request): JsonResponse
     {
+        Event::syncExpiredEvents();
+
         $eventsQuery = Event::whereIn('status', ['published', 'ongoing', 'completed']);
 
         if ($request->filled('date_from')) {
@@ -236,7 +371,8 @@ class ReportController extends Controller
         $regQuery = EventRegistration::whereIn('event_id', $eventIds)
             ->where('status', 'registered');
         $attQuery = Attendance::whereIn('event_id', $eventIds)
-            ->where('status', '!=', 'absent');
+            ->where('status', '!=', 'absent')
+            ->whereNotNull('check_in_time');
 
         if ($request->filled('department')) {
             $dept = $request->query('department');
@@ -253,13 +389,12 @@ class ReportController extends Controller
         $totalRegistrations = $regQuery->count();
         $totalAttendances   = $attQuery->count();
 
-        $eventsBreakdown = (clone $eventsQuery)
-            ->withCount([
-                'registrations as registered_count' => fn ($q) => $q->where('status', 'registered'),
-                'attendances as attended_count'     => fn ($q) => $q->where('status', '!=', 'absent'),
-            ])
-            ->orderBy('event_date', 'desc')
-            ->get();
+        $eventsBreakdown = $this->participationEventsQuery(
+            $request->query('date_from'),
+            $request->query('date_to'),
+            $request->query('department'),
+            $request->query('year_level')
+        )->get();
 
         ActivityLog::log('report_viewed', 'reports', null, [
             'type' => 'participation_summary',
@@ -292,6 +427,8 @@ class ReportController extends Controller
                 'message' => 'You do not have permission to view reports for this event.',
             ], 403);
         }
+
+        $event->checkAndTransitionStatus();
 
         $query = EventRegistration::with('student')
             ->where('event_id', $event->id)
@@ -339,9 +476,12 @@ class ReportController extends Controller
             ], 403);
         }
 
+        $event->checkAndTransitionStatus();
+
         $query = Attendance::with('student')
             ->where('event_id', $event->id)
-            ->where('status', 'walk_in');
+            ->where('status', 'walk_in')
+            ->orderBy('check_in_time', 'asc');
 
         if ($request->filled('department')) {
             $dept = $request->query('department');
@@ -354,17 +494,22 @@ class ReportController extends Controller
         }
 
         $walkIns = $query->get();
+        $checkedOutWalkIns = $walkIns->filter(fn (Attendance $att) => !is_null($att->check_out_time));
+        $formattedWalkIns = $walkIns->map(fn (Attendance $att) => $this->formatAttendanceRow($att))->values();
 
         ActivityLog::log('report_viewed', 'reports', $event->id, [
             'type' => 'walk_in',
         ]);
 
         return response()->json([
-            'success'       => true,
-            'event_id'      => $event->id,
-            'event_title'   => $event->title,
-            'walk_in_count' => $walkIns->count(),
-            'data'          => $walkIns,
+            'success'                  => true,
+            'event_id'                 => $event->id,
+            'event_title'              => $event->title,
+            'walk_in_count'            => $walkIns->count(),
+            'checked_out_count'        => $checkedOutWalkIns->count(),
+            'auto_checked_out_count'   => $checkedOutWalkIns->filter(fn (Attendance $att) => (bool) $att->auto_checked_out)->count(),
+            'manual_checked_out_count' => $checkedOutWalkIns->filter(fn (Attendance $att) => !(bool) $att->auto_checked_out)->count(),
+            'data'                     => $formattedWalkIns,
         ]);
     }
 
@@ -373,6 +518,8 @@ class ReportController extends Controller
      */
     public function organizerSummary(Request $request): JsonResponse
     {
+        Event::syncExpiredEvents();
+
         $dateFrom = $request->query('date_from');
         $dateTo   = $request->query('date_to');
         $user     = $request->user();
@@ -400,6 +547,7 @@ class ReportController extends Controller
                     ->count();
                 $organizer->total_attendances = Attendance::whereIn('event_id', $eventIds)
                     ->where('status', '!=', 'absent')
+                    ->whereNotNull('check_in_time')
                     ->count();
                 return $organizer;
             });
@@ -429,12 +577,16 @@ class ReportController extends Controller
             'student_id'  => ['required_if:report_type,student_history', 'nullable', 'integer'],
             'date_from'   => ['nullable', 'date'],
             'date_to'     => ['nullable', 'date'],
+            'department'  => ['nullable', 'string', 'max:100'],
+            'year_level'  => ['nullable', 'string', 'max:50'],
+            'status'      => ['nullable', 'string', 'max:50'],
         ]);
 
         $reportType  = $validated['report_type'];
         $format      = $validated['format'];
         $user        = $request->user();
         $generatedBy = $user?->email ?? 'system';
+        $event       = !empty($validated['event_id']) ? Event::findOrFail($validated['event_id']) : null;
 
         if ($user && !$user->isAdmin() && !$user->isManagement()) {
             if ($reportType === 'student_history') {
@@ -445,18 +597,21 @@ class ReportController extends Controller
                 ], 403);
             }
 
-            if (!empty($validated['event_id'])) {
-                $event = Event::findOrFail($validated['event_id']);
-                if ($event->organizer_id !== $user->id) {
-                    return response()->json([
-                        'success' => false,
-                        'error_code' => 'ERR_FORBIDDEN',
-                        'message' => 'You do not have permission to export reports for this event.',
-                    ], 403);
-                }
+            if ($event && $event->organizer_id !== $user->id) {
+                return response()->json([
+                    'success' => false,
+                    'error_code' => 'ERR_FORBIDDEN',
+                    'message' => 'You do not have permission to export reports for this event.',
+                ], 403);
             }
 
             $validated['organizer_id'] = $user->id;
+        }
+
+        if ($event) {
+            $event->checkAndTransitionStatus();
+        } else {
+            Event::syncExpiredEvents();
         }
 
         ActivityLog::log('report_exported', 'reports', $validated['event_id'] ?? $validated['student_id'] ?? null, [
@@ -480,16 +635,24 @@ class ReportController extends Controller
         $filename = "report_{$reportType}_{$timestamp}.csv";
 
         return response()->streamDownload(function () use ($reportType, $validated) {
-            $handle = fopen('php://output', 'w');
+            $handle     = fopen('php://output', 'w');
+            $department = $validated['department'] ?? null;
+            $yearLevel  = $validated['year_level'] ?? null;
+            $status     = $validated['status'] ?? null;
+            $dateFrom   = $validated['date_from'] ?? null;
+            $dateTo     = $validated['date_to'] ?? null;
 
             if ($reportType === 'event_attendance') {
-                fputcsv($handle, ['Student ID', 'Full Name', 'Course', 'Year Level', 'Status', 'Check-In Time', 'Check-Out Time']);
-                $records = Attendance::with('student')
+                fputcsv($handle, ['Student ID', 'Full Name', 'Course', 'Year Level', 'Status', 'Check-In Time', 'Check-Out Time', 'Check-Out Type']);
+                $attQuery = Attendance::with('student')
                     ->where('event_id', $validated['event_id'])
-                    ->orderBy('check_in_time', 'asc')
-                    ->cursor();
+                    ->orderBy('check_in_time', 'asc');
+                $this->applyStudentFilters($attQuery, $department, $yearLevel);
+                if (!empty($status)) {
+                    $attQuery->where('status', $status);
+                }
 
-                foreach ($records as $att) {
+                foreach ($attQuery->cursor() as $att) {
                     fputcsv($handle, [
                         $att->student?->student_id_number,
                         $att->student?->full_name,
@@ -498,35 +661,39 @@ class ReportController extends Controller
                         strtoupper($att->status),
                         $att->check_in_time?->format('Y-m-d H:i:s') ?? '—',
                         $att->check_out_time?->format('Y-m-d H:i:s') ?? 'N/A',
+                        self::resolveCheckoutLabel($att),
                     ]);
                 }
 
-                $absentees = EventRegistration::with('student')
-                    ->where('event_id', $validated['event_id'])
-                    ->where('status', 'registered')
-                    ->whereDoesntHave('attendance')
-                    ->cursor();
+                if (empty($status) || $status === 'absent') {
+                    $absQuery = EventRegistration::with('student')
+                        ->where('event_id', $validated['event_id'])
+                        ->where('status', 'registered')
+                        ->whereDoesntHave('attendance');
+                    $this->applyStudentFilters($absQuery, $department, $yearLevel);
 
-                foreach ($absentees as $reg) {
-                    fputcsv($handle, [
-                        $reg->student?->student_id_number,
-                        $reg->student?->full_name,
-                        $reg->student?->course,
-                        $reg->student?->year_level,
-                        'ABSENT',
-                        '—',
-                        'N/A',
-                    ]);
+                    foreach ($absQuery->cursor() as $reg) {
+                        fputcsv($handle, [
+                            $reg->student?->student_id_number,
+                            $reg->student?->full_name,
+                            $reg->student?->course,
+                            $reg->student?->year_level,
+                            'ABSENT',
+                            '—',
+                            'N/A',
+                            '—',
+                        ]);
+                    }
                 }
             } elseif ($reportType === 'absentee') {
                 fputcsv($handle, ['Student ID', 'Full Name', 'Course', 'Department', 'Contact Number']);
-                $absentees = EventRegistration::with('student')
+                $absQuery = EventRegistration::with('student')
                     ->where('event_id', $validated['event_id'])
                     ->where('status', 'registered')
-                    ->whereDoesntHave('attendance')
-                    ->cursor();
+                    ->whereDoesntHave('attendance');
+                $this->applyStudentFilters($absQuery, $department, $yearLevel);
 
-                foreach ($absentees as $reg) {
+                foreach ($absQuery->cursor() as $reg) {
                     fputcsv($handle, [
                         $reg->student?->student_id_number,
                         $reg->student?->full_name,
@@ -536,28 +703,33 @@ class ReportController extends Controller
                     ]);
                 }
             } elseif ($reportType === 'walk_in') {
-                fputcsv($handle, ['Student ID', 'Full Name', 'Course', 'Check-In Time']);
-                $walkIns = Attendance::with('student')
+                fputcsv($handle, ['Student ID', 'Full Name', 'Course', 'Check-In Time', 'Check-Out Time', 'Check-Out Type']);
+                $walkInQuery = Attendance::with('student')
                     ->where('event_id', $validated['event_id'])
                     ->where('status', 'walk_in')
-                    ->cursor();
+                    ->orderBy('check_in_time', 'asc');
+                $this->applyStudentFilters($walkInQuery, $department, $yearLevel);
 
-                foreach ($walkIns as $att) {
+                foreach ($walkInQuery->cursor() as $att) {
                     fputcsv($handle, [
                         $att->student?->student_id_number,
                         $att->student?->full_name,
                         $att->student?->course,
-                        $att->check_in_time?->format('Y-m-d H:i:s'),
+                        $att->check_in_time?->format('Y-m-d H:i:s') ?? '—',
+                        $att->check_out_time?->format('Y-m-d H:i:s') ?? 'N/A',
+                        self::resolveCheckoutLabel($att),
                     ]);
                 }
             } elseif ($reportType === 'student_history') {
-                fputcsv($handle, ['Event Title', 'Event Date', 'Venue', 'Status', 'Check-In Time', 'Check-Out Time']);
-                $history = Attendance::with('event')
+                fputcsv($handle, ['Event Title', 'Event Date', 'Venue', 'Status', 'Check-In Time', 'Check-Out Time', 'Check-Out Type']);
+                $historyQuery = Attendance::with('event')
                     ->where('student_id', $validated['student_id'])
-                    ->orderBy('check_in_time', 'desc')
-                    ->cursor();
+                    ->when(!empty($status), fn ($q) => $q->where('status', $status))
+                    ->when(!empty($dateFrom), fn ($q) => $q->whereHas('event', fn ($eq) => $eq->where('event_date', '>=', $dateFrom)))
+                    ->when(!empty($dateTo), fn ($q) => $q->whereHas('event', fn ($eq) => $eq->where('event_date', '<=', $dateTo)))
+                    ->orderBy('check_in_time', 'desc');
 
-                foreach ($history as $att) {
+                foreach ($historyQuery->cursor() as $att) {
                     fputcsv($handle, [
                         $att->event?->title,
                         $att->event?->event_date?->format('Y-m-d'),
@@ -565,16 +737,18 @@ class ReportController extends Controller
                         strtoupper($att->status),
                         $att->check_in_time?->format('Y-m-d H:i:s') ?? '—',
                         $att->check_out_time?->format('Y-m-d H:i:s') ?? 'N/A',
+                        self::resolveCheckoutLabel($att),
                     ]);
                 }
             } elseif ($reportType === 'registration_summary') {
                 fputcsv($handle, ['Student ID', 'Full Name', 'Course', 'Department', 'Year Level', 'Status', 'Waiting List Position', 'Registered At']);
-                $registrations = EventRegistration::with('student')
+                $regQuery = EventRegistration::with('student')
                     ->where('event_id', $validated['event_id'])
-                    ->orderBy('created_at', 'asc')
-                    ->cursor();
+                    ->when(!empty($status), fn ($q) => $q->where('status', $status))
+                    ->orderBy('created_at', 'asc');
+                $this->applyStudentFilters($regQuery, $department, $yearLevel);
 
-                foreach ($registrations as $reg) {
+                foreach ($regQuery->cursor() as $reg) {
                     fputcsv($handle, [
                         $reg->student?->student_id_number,
                         $reg->student?->full_name,
@@ -588,13 +762,7 @@ class ReportController extends Controller
                 }
             } elseif ($reportType === 'participation_summary') {
                 fputcsv($handle, ['Event Title', 'Event Date', 'Venue', 'Status', 'Registered Count', 'Attended Count', 'Turnout (%)']);
-                $events = Event::whereIn('status', ['published', 'ongoing', 'completed'])
-                    ->withCount([
-                        'registrations as registered_count' => fn ($q) => $q->where('status', 'registered'),
-                        'attendances as attended_count'     => fn ($q) => $q->where('status', '!=', 'absent'),
-                    ])
-                    ->orderBy('event_date', 'desc')
-                    ->get();
+                $events = $this->participationEventsQuery($dateFrom, $dateTo, $department, $yearLevel)->get();
 
                 foreach ($events as $ev) {
                     $turnout = $ev->registered_count > 0
@@ -618,9 +786,11 @@ class ReportController extends Controller
                     ->get();
 
                 foreach ($organizers as $org) {
-                    $eventIds = $org->organizedEvents()->pluck('id');
+                    $eventsQuery = $org->organizedEvents();
+                    $this->applyDateRangeFilter($eventsQuery, 'event_date', $dateFrom, $dateTo);
+                    $eventIds = $eventsQuery->pluck('id');
                     $regCount = EventRegistration::whereIn('event_id', $eventIds)->where('status', 'registered')->count();
-                    $attCount = Attendance::whereIn('event_id', $eventIds)->where('status', '!=', 'absent')->count();
+                    $attCount = Attendance::whereIn('event_id', $eventIds)->where('status', '!=', 'absent')->whereNotNull('check_in_time')->count();
                     fputcsv($handle, [
                         $org->email,
                         strtoupper($org->status),
@@ -642,48 +812,67 @@ class ReportController extends Controller
 
     private function exportPdf(string $reportType, array $params, string $generatedBy, string $timestamp): Response
     {
-        if ($reportType === 'event_attendance') {
-            $event       = Event::with('organizer:id,email')->findOrFail($params['event_id']);
-            $attendances = Attendance::with('student')
-                ->where('event_id', $event->id)
-                ->orderBy('check_in_time', 'asc')
-                ->get();
+        $department = $params['department'] ?? null;
+        $yearLevel  = $params['year_level'] ?? null;
+        $status     = $params['status'] ?? null;
+        $dateFrom   = $params['date_from'] ?? null;
+        $dateTo     = $params['date_to'] ?? null;
 
-            $absentees = EventRegistration::with('student')
+        if ($reportType === 'event_attendance') {
+            $event = Event::with('organizer:id,email')->findOrFail($params['event_id']);
+            $attQuery = Attendance::with('student')
+                ->where('event_id', $event->id)
+                ->orderBy('check_in_time', 'asc');
+            $this->applyStudentFilters($attQuery, $department, $yearLevel);
+            $attendances = $attQuery->get();
+
+            $absQuery = EventRegistration::with('student')
                 ->where('event_id', $event->id)
                 ->where('status', 'registered')
-                ->whereDoesntHave('attendance')
-                ->get()
+                ->whereDoesntHave('attendance');
+            $this->applyStudentFilters($absQuery, $department, $yearLevel);
+            $absentees = $absQuery->get()
                 ->map(fn ($reg) => (object) [
-                    'student'        => $reg->student,
-                    'status'         => 'absent',
-                    'check_in_time'  => null,
-                    'check_out_time' => null,
+                    'student'          => $reg->student,
+                    'status'           => 'absent',
+                    'check_in_time'    => null,
+                    'check_out_time'   => null,
+                    'auto_checked_out' => false,
                 ]);
 
             $merged = $attendances->concat($absentees);
+            if (!empty($status)) {
+                $merged = $merged->where('status', $status)->values();
+            }
+
+            $attendedRecords = $attendances->filter(fn (Attendance $a) => $a->status !== 'absent' && !is_null($a->check_in_time));
+            $checkedOutRecords = $attendedRecords->filter(fn (Attendance $a) => !is_null($a->check_out_time));
 
             $pdf = Pdf::loadView('reports.event_attendance', [
-                'event'          => $event,
-                'attendances'    => $merged,
-                'totalAttendees' => $merged->count(),
-                'presentCount'   => $attendances->where('status', 'present')->count(),
-                'lateCount'      => $attendances->where('status', 'late')->count(),
-                'walkInCount'    => $attendances->where('status', 'walk_in')->count(),
-                'absentCount'    => $absentees->count() + $attendances->where('status', 'absent')->count(),
-                'generatedBy'    => $generatedBy,
+                'event'                 => $event,
+                'attendances'           => $merged,
+                'totalAttendees'        => $attendedRecords->count(),
+                'presentCount'          => $attendances->where('status', 'present')->count(),
+                'lateCount'             => $attendances->where('status', 'late')->count(),
+                'walkInCount'           => $attendances->where('status', 'walk_in')->count(),
+                'absentCount'           => $absentees->count() + $attendances->where('status', 'absent')->count(),
+                'checkedOutCount'       => $checkedOutRecords->count(),
+                'autoCheckedOutCount'   => $checkedOutRecords->where('auto_checked_out', true)->count(),
+                'manualCheckedOutCount' => $checkedOutRecords->where('auto_checked_out', false)->count(),
+                'generatedBy'           => $generatedBy,
             ])->setPaper('a4', 'landscape');
 
             return $pdf->download("attendance_{$event->id}_{$timestamp}.pdf");
         }
 
         if ($reportType === 'absentee') {
-            $event     = Event::findOrFail($params['event_id']);
-            $absentees = EventRegistration::with('student')
+            $event    = Event::findOrFail($params['event_id']);
+            $absQuery = EventRegistration::with('student')
                 ->where('event_id', $event->id)
                 ->where('status', 'registered')
-                ->whereDoesntHave('attendance')
-                ->get();
+                ->whereDoesntHave('attendance');
+            $this->applyStudentFilters($absQuery, $department, $yearLevel);
+            $absentees = $absQuery->get();
 
             $pdf = Pdf::loadView('reports.absentee', [
                 'event'       => $event,
@@ -698,32 +887,42 @@ class ReportController extends Controller
             $student = Student::findOrFail($params['student_id']);
             $history = Attendance::with('event')
                 ->where('student_id', $student->id)
+                ->when(!empty($status), fn ($q) => $q->where('status', $status))
+                ->when(!empty($dateFrom), fn ($q) => $q->whereHas('event', fn ($eq) => $eq->where('event_date', '>=', $dateFrom)))
+                ->when(!empty($dateTo), fn ($q) => $q->whereHas('event', fn ($eq) => $eq->where('event_date', '<=', $dateTo)))
                 ->orderBy('check_in_time', 'desc')
                 ->get();
+            $attendedCount = $history->filter(fn (Attendance $a) => $a->status !== 'absent' && !is_null($a->check_in_time))->count();
 
             $pdf = Pdf::loadView('reports.student_history', [
-                'student'     => $student,
-                'history'     => $history,
-                'generatedBy' => $generatedBy,
+                'student'       => $student,
+                'history'       => $history,
+                'attendedCount' => $attendedCount,
+                'generatedBy'   => $generatedBy,
             ])->setPaper('a4', 'portrait');
 
             return $pdf->download("student_history_{$student->id}_{$timestamp}.pdf");
         }
 
         if ($reportType === 'registration_summary') {
-            $event         = Event::findOrFail($params['event_id']);
-            $registrations = EventRegistration::with('student')
+            $event    = Event::findOrFail($params['event_id']);
+            $regQuery = EventRegistration::with('student')
                 ->where('event_id', $event->id)
-                ->orderBy('created_at', 'asc')
-                ->get();
+                ->orderBy('created_at', 'asc');
+            $this->applyStudentFilters($regQuery, $department, $yearLevel);
+            $allRegistrations = $regQuery->get();
 
             $summary = [
                 'max_capacity' => $event->max_participants,
-                'registered'   => $registrations->where('status', 'registered')->count(),
-                'waiting_list' => $registrations->where('status', 'waiting_list')->count(),
-                'cancelled'    => $registrations->where('status', 'cancelled')->count(),
-                'walk_in'      => $registrations->where('status', 'walk_in')->count(),
+                'registered'   => $allRegistrations->where('status', 'registered')->count(),
+                'waiting_list' => $allRegistrations->where('status', 'waiting_list')->count(),
+                'cancelled'    => $allRegistrations->where('status', 'cancelled')->count(),
+                'walk_in'      => $allRegistrations->where('status', 'walk_in')->count(),
             ];
+
+            $registrations = !empty($status)
+                ? $allRegistrations->where('status', $status)->values()
+                : $allRegistrations;
 
             $pdf = Pdf::loadView('reports.registration_summary', [
                 'event'         => $event,
@@ -736,13 +935,7 @@ class ReportController extends Controller
         }
 
         if ($reportType === 'participation_summary') {
-            $events = Event::whereIn('status', ['published', 'ongoing', 'completed'])
-                ->withCount([
-                    'registrations as registered_count' => fn ($q) => $q->where('status', 'registered'),
-                    'attendances as attended_count'     => fn ($q) => $q->where('status', '!=', 'absent'),
-                ])
-                ->orderBy('event_date', 'desc')
-                ->get();
+            $events = $this->participationEventsQuery($dateFrom, $dateTo, $department, $yearLevel)->get();
 
             $totalReg = $events->sum('registered_count');
             $totalAtt = $events->sum('attended_count');
@@ -764,17 +957,19 @@ class ReportController extends Controller
         }
 
         if ($reportType === 'walk_in') {
-            $event   = Event::findOrFail($params['event_id']);
-            $walkIns = Attendance::with('student')
+            $event       = Event::findOrFail($params['event_id']);
+            $walkInQuery = Attendance::with('student')
                 ->where('event_id', $event->id)
                 ->where('status', 'walk_in')
-                ->get();
+                ->orderBy('check_in_time', 'asc');
+            $this->applyStudentFilters($walkInQuery, $department, $yearLevel);
+            $walkIns = $walkInQuery->get();
 
             $pdf = Pdf::loadView('reports.walk_in', [
                 'event'       => $event,
                 'walkIns'     => $walkIns,
                 'generatedBy' => $generatedBy,
-            ])->setPaper('a4', 'portrait');
+            ])->setPaper('a4', 'landscape');
 
             return $pdf->download("walk_in_{$event->id}_{$timestamp}.pdf");
         }
@@ -784,14 +979,17 @@ class ReportController extends Controller
             $organizers = User::where('role_id', 2)
                 ->when($organizerId, fn ($q) => $q->where('id', $organizerId))
                 ->get()
-                ->map(function (User $organizer) {
-                    $eventIds = $organizer->organizedEvents()->pluck('id');
+                ->map(function (User $organizer) use ($dateFrom, $dateTo) {
+                    $eventsQuery = $organizer->organizedEvents();
+                    $this->applyDateRangeFilter($eventsQuery, 'event_date', $dateFrom, $dateTo);
+                    $eventIds = $eventsQuery->pluck('id');
                     $organizer->events_count = $eventIds->count();
                     $organizer->total_registrations = EventRegistration::whereIn('event_id', $eventIds)
                         ->where('status', 'registered')
                         ->count();
                     $organizer->total_attendances = Attendance::whereIn('event_id', $eventIds)
                         ->where('status', '!=', 'absent')
+                        ->whereNotNull('check_in_time')
                         ->count();
                     return $organizer;
                 });
@@ -809,39 +1007,57 @@ class ReportController extends Controller
 
     private function exportXlsx(string $reportType, array $params, string $generatedBy, string $timestamp): BinaryFileResponse
     {
+        $department = $params['department'] ?? null;
+        $yearLevel  = $params['year_level'] ?? null;
+        $status     = $params['status'] ?? null;
+        $dateFrom   = $params['date_from'] ?? null;
+        $dateTo     = $params['date_to'] ?? null;
+
         if ($reportType === 'event_attendance') {
             $event    = Event::findOrFail($params['event_id']);
             $filename = "attendance_{$event->id}_{$timestamp}.xlsx";
 
-            return Excel::download(new EventAttendanceExport($event, $generatedBy), $filename);
+            return Excel::download(
+                new EventAttendanceExport($event, $generatedBy, $department, $yearLevel, $status),
+                $filename
+            );
         }
 
         if ($reportType === 'absentee') {
             $event    = Event::findOrFail($params['event_id']);
             $filename = "absentee_{$event->id}_{$timestamp}.xlsx";
 
-            return Excel::download(new AbsenteeExport($event, $generatedBy), $filename);
+            return Excel::download(
+                new AbsenteeExport($event, $generatedBy, $department, $yearLevel),
+                $filename
+            );
         }
 
         if ($reportType === 'student_history') {
             $student  = Student::findOrFail($params['student_id']);
             $filename = "student_history_{$student->id}_{$timestamp}.xlsx";
 
-            return Excel::download(new StudentHistoryExport($student, $generatedBy), $filename);
+            return Excel::download(
+                new StudentHistoryExport($student, $generatedBy, $dateFrom, $dateTo, $status),
+                $filename
+            );
         }
 
         if ($reportType === 'registration_summary') {
             $event    = Event::findOrFail($params['event_id']);
             $filename = "registration_summary_{$event->id}_{$timestamp}.xlsx";
 
-            return Excel::download(new RegistrationSummaryExport($event, $generatedBy), $filename);
+            return Excel::download(
+                new RegistrationSummaryExport($event, $generatedBy, $department, $yearLevel, $status),
+                $filename
+            );
         }
 
         if ($reportType === 'participation_summary') {
             $filename = "participation_summary_{$timestamp}.xlsx";
 
             return Excel::download(
-                new ParticipationSummaryExport($generatedBy, $params['date_from'] ?? null, $params['date_to'] ?? null),
+                new ParticipationSummaryExport($generatedBy, $dateFrom, $dateTo, $department, $yearLevel),
                 $filename
             );
         }
@@ -850,7 +1066,10 @@ class ReportController extends Controller
             $event    = Event::findOrFail($params['event_id']);
             $filename = "walk_in_{$event->id}_{$timestamp}.xlsx";
 
-            return Excel::download(new WalkInExport($event, $generatedBy), $filename);
+            return Excel::download(
+                new WalkInExport($event, $generatedBy, $department, $yearLevel),
+                $filename
+            );
         }
 
         if ($reportType === 'organizer_summary') {
@@ -859,8 +1078,8 @@ class ReportController extends Controller
             return Excel::download(
                 new OrganizerSummaryExport(
                     $generatedBy,
-                    $params['date_from'] ?? null,
-                    $params['date_to'] ?? null,
+                    $dateFrom,
+                    $dateTo,
                     $params['organizer_id'] ?? null
                 ),
                 $filename

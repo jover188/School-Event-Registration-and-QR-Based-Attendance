@@ -25,7 +25,9 @@ class ParticipationSummaryExport implements
     public function __construct(
         protected string $generatedBy,
         protected ?string $dateFrom = null,
-        protected ?string $dateTo = null
+        protected ?string $dateTo = null,
+        protected ?string $department = null,
+        protected ?string $yearLevel = null
     ) {}
 
     public function title(): string
@@ -35,10 +37,25 @@ class ParticipationSummaryExport implements
 
     public function collection()
     {
+        $studentFilter = function ($q) {
+            if ($this->department) {
+                $q->whereHas('student', fn ($sq) => $sq->where('department', $this->department));
+            }
+            if ($this->yearLevel) {
+                $q->whereHas('student', fn ($sq) => $sq->where('year_level', $this->yearLevel));
+            }
+        };
+
         $query = Event::whereIn('status', ['published', 'ongoing', 'completed'])
             ->withCount([
-                'registrations as registered_count' => fn ($q) => $q->where('status', 'registered'),
-                'attendances as attended_count' => fn ($q) => $q->where('status', '!=', 'absent'),
+                'registrations as registered_count' => function ($q) use ($studentFilter) {
+                    $q->where('status', 'registered');
+                    $studentFilter($q);
+                },
+                'attendances as attended_count' => function ($q) use ($studentFilter) {
+                    $q->where('status', '!=', 'absent')->whereNotNull('check_in_time');
+                    $studentFilter($q);
+                },
             ])
             ->orderBy('event_date', 'desc');
 

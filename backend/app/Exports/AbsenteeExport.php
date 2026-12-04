@@ -25,7 +25,9 @@ class AbsenteeExport implements
 
     public function __construct(
         protected Event $event,
-        protected string $generatedBy
+        protected string $generatedBy,
+        protected ?string $department = null,
+        protected ?string $yearLevel = null
     ) {}
 
     public function title(): string
@@ -35,10 +37,12 @@ class AbsenteeExport implements
 
     public function collection()
     {
-        return EventRegistration::with('student')
+        return EventRegistration::with('student.user')
             ->where('event_id', $this->event->id)
             ->where('status', 'registered')
             ->whereDoesntHave('attendance')
+            ->when($this->department, fn ($q) => $q->whereHas('student', fn ($sq) => $sq->where('department', $this->department)))
+            ->when($this->yearLevel, fn ($q) => $q->whereHas('student', fn ($sq) => $sq->where('year_level', $this->yearLevel)))
             ->get();
     }
 

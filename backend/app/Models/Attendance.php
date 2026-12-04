@@ -17,6 +17,7 @@ class Attendance extends Model
         'event_registration_id',
         'check_in_time',
         'check_out_time',
+        'auto_checked_out',
         'status',
         'scanner_id',
     ];
@@ -26,6 +27,7 @@ class Attendance extends Model
         return [
             'check_in_time' => 'datetime',
             'check_out_time' => 'datetime',
+            'auto_checked_out' => 'boolean',
         ];
     }
 

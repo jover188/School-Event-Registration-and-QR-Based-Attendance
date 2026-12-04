@@ -2,6 +2,7 @@
 
 namespace App\Exports;
 
+use App\Http\Controllers\Api\V1\ReportController;
 use App\Models\Attendance;
 use App\Models\Event;
 use Maatwebsite\Excel\Concerns\FromCollection;
@@ -25,7 +26,9 @@ class WalkInExport implements
 
     public function __construct(
         protected Event $event,
-        protected string $generatedBy
+        protected string $generatedBy,
+        protected ?string $department = null,
+        protected ?string $yearLevel = null
     ) {}
 
     public function title(): string
@@ -38,6 +41,8 @@ class WalkInExport implements
         return Attendance::with('student')
             ->where('event_id', $this->event->id)
             ->where('status', 'walk_in')
+            ->when($this->department, fn ($q) => $q->whereHas('student', fn ($sq) => $sq->where('department', $this->department)))
+            ->when($this->yearLevel, fn ($q) => $q->whereHas('student', fn ($sq) => $sq->where('year_level', $this->yearLevel)))
             ->orderBy('check_in_time', 'asc')
             ->get();
     }
@@ -53,6 +58,7 @@ class WalkInExport implements
             'Year Level',
             'Check-In Time',
             'Check-Out Time',
+            'Check-Out Type',
         ];
     }
 
@@ -69,6 +75,7 @@ class WalkInExport implements
             $att->student?->year_level ?? '—',
             $att->check_in_time?->format('Y-m-d H:i:s') ?? '—',
             $att->check_out_time?->format('Y-m-d H:i:s') ?? 'N/A',
+            ReportController::resolveCheckoutLabel($att),
         ];
     }
 
